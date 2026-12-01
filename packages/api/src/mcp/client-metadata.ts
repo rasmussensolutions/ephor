@@ -49,6 +49,30 @@ export function validRedirect(value: string) {
     return false;
   }
 }
+
+export function matchesClientRedirect(
+  clientId: string,
+  redirects: string[],
+  uri: string,
+) {
+  if (redirects.includes(uri)) return true;
+  if (!clientId.startsWith("https:")) return false;
+
+  // A portless HTTP loopback URI in a client metadata document lets a native
+  // app choose a local port at sign-in (RFC 8252). Keep every other byte exact.
+  const loopback =
+    /^(http:\/\/(?:127\.0\.0\.1|\[::1\]|localhost)):(\d{1,5})(?=\/|\?|$)/.exec(
+      uri,
+    );
+  if (!loopback) return false;
+  const port = Number(loopback[2]);
+  return (
+    port >= 1 &&
+    port <= 65535 &&
+    redirects.includes(`${loopback[1]}${uri.slice(loopback[0].length)}`)
+  );
+}
+
 const metadata = z.object({
   client_id: z.string(),
   client_name: z

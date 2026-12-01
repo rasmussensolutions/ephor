@@ -9,6 +9,7 @@ import { ENVIRONMENT_REQUEST_BYTES } from "../services/environment";
 import {
   clientId,
   fetchClientMetadata,
+  matchesClientRedirect,
   resolveClient,
   validRedirect,
 } from "./client-metadata";
@@ -196,7 +197,11 @@ export function mcpPublicRoutes(
     }
     if (
       !client ||
-      !(JSON.parse(client.redirects) as string[]).includes(b.redirect_uri) ||
+      !matchesClientRedirect(
+        b.client_id,
+        JSON.parse(client.redirects) as string[],
+        b.redirect_uri,
+      ) ||
       b.resource !== resource
     )
       return c.json({ error: "invalid_request" }, 400);
@@ -225,6 +230,7 @@ export function mcpPublicRoutes(
           refresh_token: z.string().regex(/^[a-f0-9]{64}$/),
           client_id: clientId,
           resource: z.literal(resource),
+          scope: z.literal("ephor").optional(),
         })
         .strict()
         .parse(Object.fromEntries(form));

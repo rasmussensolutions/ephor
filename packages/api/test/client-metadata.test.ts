@@ -90,10 +90,24 @@ test("metadata transport rejects private DNS, redirects, wrong content types and
     ).body,
   ).toEqual(document);
 });
-test("CIMD authorization completes consent, PKCE, issuer identification and refresh with URL client IDs", async () => {
+test("OpenCode's portless CIMD callback supports consent, PKCE and refresh", async () => {
   const f = await enrolled();
-  await resolveClient(f.sql, url, async () => ({
-    body: document,
+  const clientId = "https://opencode.ai/oauth/opencode/client.json";
+  const redirectUri = "http://127.0.0.1:52000/callback";
+  await resolveClient(f.sql, clientId, async () => ({
+    body: {
+      client_id: clientId,
+      client_name: "opencode",
+      application_type: "native",
+      redirect_uris: [
+        "http://127.0.0.1/callback",
+        "http://localhost/callback",
+        "http://127.0.0.1/mcp/oauth/callback",
+      ],
+      grant_types: ["authorization_code", "refresh_token"],
+      response_types: ["code"],
+      token_endpoint_auth_method: "none",
+    },
     maxAge: 300,
   }));
   const metadata = await (
@@ -103,13 +117,14 @@ test("CIMD authorization completes consent, PKCE, issuer identification and refr
   expect(metadata.authorization_response_iss_parameter_supported).toBe(true);
   const verifier = randomToken();
   const query = new URLSearchParams({
-    client_id: url,
-    redirect_uri: document.redirect_uris[0] ?? "",
+    client_id: clientId,
+    redirect_uri: redirectUri,
     response_type: "code",
     code_challenge: createHash("sha256").update(verifier).digest("base64url"),
     code_challenge_method: "S256",
     state: "cimd-state",
     resource: `${origin}/mcp`,
+    scope: "ephor",
   });
   const redirect = await f.app.request(`${origin}/oauth/authorize?${query}`);
   expect(redirect.status).toBe(302);
@@ -119,29 +134,39 @@ test("CIMD authorization completes consent, PKCE, issuer identification and refr
   const consent = await f.browser.request("/mcp/authorize", {
     id,
     approve: true,
-    name: "ChatGPT",
+    name: "OpenCode",
     policy: {},
     days: 30,
   });
   expect(consent.status).toBe(200);
   const callback = new URL((await consent.json()).redirect);
+  expect(`${callback.origin}${callback.pathname}`).toBe(redirectUri);
   expect(callback.searchParams.get("iss")).toBe(origin);
   const token = async (body: Record<string, string>) =>
     f.app.request(`${origin}/oauth/token`, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({
-        client_id: url,
+        client_id: clientId,
         resource: `${origin}/mcp`,
         ...body,
       }),
     });
-  const exchange = await token({
+  const exchangeBody = {
     grant_type: "authorization_code",
     code: callback.searchParams.get("code") ?? "",
     code_verifier: verifier,
-    redirect_uri: document.redirect_uris[0] ?? "",
-  });
+    redirect_uri: redirectUri,
+  };
+  expect(
+    (
+      await token({
+        ...exchangeBody,
+        redirect_uri: "http://127.0.0.1:52001/callback",
+      })
+    ).status,
+  ).toBe(400);
+  const exchange = await token(exchangeBody);
   expect(exchange.status).toBe(200);
   const credentials = await exchange.json();
   expect(
@@ -149,11 +174,33 @@ test("CIMD authorization completes consent, PKCE, issuer identification and refr
       await token({
         grant_type: "refresh_token",
         refresh_token: credentials.refresh_token,
+        scope: "ephor",
       })
     ).status,
   ).toBe(200);
-  query.set("redirect_uri", "https://evil.example/callback");
+  for (const uri of [
+    "https://127.0.0.1:52000/callback",
+    "http://example.com:52000/callback",
+    "http://127.0.0.1:52000/other",
+    "http://127.0.0.1:52000/callback?extra=1",
+    "http://127.0.0.1:65536/callback",
+  ]) {
+    query.set("redirect_uri", uri);
+    expect(
+      (await f.app.request(`${origin}/oauth/authorize?${query}`)).status,
+    ).toBe(400);
+  }
+  await resolveClient(f.sql, url, async () => ({
+    body: document,
+    maxAge: 300,
+  }));
+  query.set("client_id", url);
+  query.set("redirect_uri", redirectUri);
   expect(
     (await f.app.request(`${origin}/oauth/authorize?${query}`)).status,
   ).toBe(400);
+  query.set("redirect_uri", document.redirect_uris[0] ?? "");
+  expect(
+    (await f.app.request(`${origin}/oauth/authorize?${query}`)).status,
+  ).toBe(302);
 });
