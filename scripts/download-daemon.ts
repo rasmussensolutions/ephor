@@ -6,9 +6,9 @@ import { verifyLocalDaemon } from "./daemon-artifacts";
 // Pin the immutable release manifest so template builds remain reproducible even
 // after newer daemon releases are published. Update this pin with each release.
 const base =
-  "https://github.com/rasmussensolutions/ephor/releases/download/daemon-v0.2.5/";
+  "https://github.com/rasmussensolutions/ephor/releases/download/daemon-v0.2.8/";
 const manifestHash =
-  "17c244d767ececf74ee0ce48bedeaab9989511b5d6cd360620022fe274eef44a";
+  "1e316949a22bd4484e852ca46ec11ccef7b8434c6cab86f33346c19cd735ac62";
 const directory = resolve("apps/dashboard/public/daemon");
 if (process.env.EPHOR_DAEMON_LOCAL === "1") {
   const local = await verifyLocalDaemon(directory);
