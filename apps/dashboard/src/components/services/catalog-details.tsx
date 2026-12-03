@@ -248,8 +248,9 @@ export function CatalogDetails({
         <p className="text-sm text-muted-foreground">
           A stopped-app snapshot includes every data volume. Restoring creates
           new volumes and keeps the original data. Restarts also take a
-          snapshot. Up to 20 recovery points are retained; remove old ones
-          deliberately.
+          snapshot. Updated workers automatically keep the two latest deployment
+          snapshots. Manual recovery points and snapshots from older workers are
+          kept until you delete them (up to 20 total).
         </p>
         <p className="text-sm text-muted-foreground">
           These copies live on the same VPS and consume disk space. Use the

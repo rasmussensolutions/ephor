@@ -21,6 +21,7 @@ mod catalog;
 mod metrics;
 #[cfg(test)]
 mod persistence_tests;
+mod storage;
 
 const STATE: &str = "/var/lib/ephor-services";
 const SETTINGS: &str = "/etc/ephor/services.json";
@@ -1190,8 +1191,17 @@ pub fn run() -> Result<()> {
             }
         }
     });
+    let mut maintenance = Instant::now()
+        .checked_sub(storage::INTERVAL)
+        .unwrap_or_else(Instant::now);
     loop {
         let result = (|| -> Result<()> {
+            if maintenance.elapsed() >= storage::INTERVAL {
+                if storage::maintain(&client, &settings, &mut state).is_err() {
+                    eprintln!("Storage retention deferred; no unverified resources collected.");
+                }
+                maintenance = Instant::now();
+            }
             if backup::resume(&client, &settings, &mut state)? {
                 return Ok(());
             }
@@ -1258,6 +1268,10 @@ pub fn run() -> Result<()> {
                     }
                 }
                 receipt(&client, &settings, &mut state)?;
+                if storage::maintain(&client, &settings, &mut state).is_err() {
+                    eprintln!("Post-deployment storage retention deferred.");
+                }
+                maintenance = Instant::now();
             }
             build::poll(&client, &settings)?;
             Ok(())

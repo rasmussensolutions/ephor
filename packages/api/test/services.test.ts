@@ -709,3 +709,92 @@ test("owner repair supersedes the initial deployment enrollment grant", async ()
   const worker = randomToken();
   expect(await services.enroll(repair, worker)).toEqual({ id: ticket.id });
 });
+
+test("storage retention protects current, queued and three recent local versions without exposing secrets", async () => {
+  const f = await setup();
+  await f.services.configure(f.serviceId, {
+    spec: { ...config, registry: null },
+    autoDeploy: false,
+  });
+  const deployments: { id: string; digest: string }[] = [];
+  for (let i = 0; i < 5; i++) {
+    const digest = `ephor.local/${f.serviceId}@sha256:${String(i).repeat(64)}`;
+    const job = await f.services.queue(f.serviceId, "deploy", {
+      image: digest,
+    });
+    await f.services.next(f.machineId, 2);
+    await f.services.report(f.machineId, {
+      id: job.id,
+      status: "succeeded",
+      digest,
+    });
+    await f.sql.query("UPDATE ephor_deployment SET created_at=$1 WHERE id=$2", [
+      1000 + i,
+      job.id,
+    ]);
+    deployments.push({ id: job.id, digest });
+  }
+  const [oldest, , third, fourth, current] = deployments;
+  if (!oldest || !third || !fourth || !current)
+    throw new Error("Missing deployment fixture");
+  const policy = await f.services.storagePolicy(f.machineId);
+  expect(policy.protectedImages).toContain(current.digest);
+  expect(policy.protectedImages).toContain(fourth.digest);
+  expect(policy.protectedImages).toContain(third.digest);
+  expect(policy.protectedImages).not.toContain(oldest.digest);
+  await expect(
+    f.services.queue(f.serviceId, "rollback", {
+      deploymentId: oldest.id,
+    }),
+  ).rejects.toThrow("ROLLBACK_IMAGE_EXPIRED");
+  const rollback = await f.services.queue(f.serviceId, "rollback", {
+    deploymentId: third.id,
+  });
+  expect(
+    (await f.services.storagePolicy(f.machineId)).protectedImages,
+  ).toContain(third.digest);
+  await f.services.cancel(rollback.id);
+  const queuedImage = `ephor.local/${f.serviceId}@sha256:${"f".repeat(64)}`;
+  const queued = await f.services.queue(f.serviceId, "deploy", {
+    image: queuedImage,
+  });
+  const backupId = crypto.randomUUID();
+  await f.sql.query("UPDATE ephor_deployment SET backup_id=$1 WHERE id=$2", [
+    backupId,
+    queued.id,
+  ]);
+  expect(
+    (await f.services.storagePolicy(f.machineId)).protectedBackups,
+  ).toEqual([{ serviceId: f.serviceId, backupId }]);
+  await f.sql.query(
+    "UPDATE ephor_service SET current_deployment=$1 WHERE id=$2",
+    [oldest.id, f.serviceId],
+  );
+  expect(
+    (await f.services.storagePolicy(f.machineId)).protectedImages,
+  ).toContain(oldest.digest);
+  await f.sql.query(
+    "UPDATE ephor_service SET current_deployment=$1 WHERE id=$2",
+    [current.id, f.serviceId],
+  );
+  const pendingDigest = `ephor.local/${f.serviceId}@sha256:${"e".repeat(64)}`;
+  await f.sql.query(
+    "INSERT INTO ephor_build (id,service_id,machine_id,source,config,domains,status,created_at,updated_at,digest) VALUES ($1,$2,$3,'unused','unused','{}','built',1,1,$4)",
+    [crypto.randomUUID(), f.serviceId, f.machineId, pendingDigest],
+  );
+  expect(
+    (await f.services.storagePolicy(f.machineId)).protectedImages,
+  ).toContain(pendingDigest);
+  const response = await agent(f.app, "storage-policy", f.worker, {});
+  expect(response.status).toBe(200);
+  const text = await response.text();
+  expect(text).toContain(queuedImage);
+  expect(text).not.toContain("a-sensitive-value");
+  expect(text).not.toContain("registry-secret");
+  expect(
+    (await f.services.storagePolicy(crypto.randomUUID())).protectedImages,
+  ).toEqual([]);
+  expect((await agent(f.app, "storage-policy", randomToken(), {})).status).toBe(
+    401,
+  );
+});

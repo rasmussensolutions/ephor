@@ -64,6 +64,9 @@ struct Volume {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Backup {
+    // Missing on legacy/manual recovery points: never guess that they may be deleted.
+    #[serde(default)]
+    automatic: bool,
     id: String,
     created_at: u64,
     volumes: BTreeMap<String, String>,
@@ -81,6 +84,8 @@ pub(super) struct App {
     #[serde(default)]
     uninitialized_volumes: std::collections::BTreeSet<String>,
     backups: Vec<Backup>,
+    #[serde(default)]
+    retiring_backups: Vec<Backup>,
     port: u16,
     access_hash: String,
     pub(super) recovery_required: bool,
@@ -561,19 +566,159 @@ fn start_components(job: &Job, app: &App, t: &Template) -> Result<()> {
     }
     Ok(())
 }
-fn cold_backup(sid: &str, app: &mut App, backup_id: &str) -> Result<()> {
+// Recovery points referenced by a backup or stopped app keep their image alive.
+pub(super) fn retained_images(app: &App) -> Vec<&str> {
+    std::iter::once(app.job.spec.image.as_str())
+        .chain(
+            app.backups
+                .iter()
+                .chain(&app.retiring_backups)
+                .filter_map(|b| b.spec.as_ref().map(|s| s.image.as_str())),
+        )
+        .collect()
+}
+fn expired_automatic(backups: &[Backup]) -> std::collections::BTreeSet<String> {
+    let mut automatic = backups.iter().filter(|b| b.automatic).collect::<Vec<_>>();
+    automatic.sort_by(|a, b| {
+        b.created_at
+            .cmp(&a.created_at)
+            .then_with(|| b.id.cmp(&a.id))
+    });
+    automatic
+        .into_iter()
+        .skip(2)
+        .map(|b| b.id.clone())
+        .collect()
+}
+pub(super) fn rotate_backups(
+    state: &mut State,
+    protected: &std::collections::BTreeSet<(String, String)>,
+) -> Result<()> {
+    for sid in state.services.keys().cloned().collect::<Vec<_>>() {
+        let Some(app) = state.services.get_mut(&sid).and_then(|s| s.app.as_mut()) else {
+            continue;
+        };
+        if app.recovery_required {
+            continue;
+        }
+        let expired = expired_automatic(&app.backups);
+        let mut retained = Vec::new();
+        for backup in std::mem::take(&mut app.backups) {
+            if expired.contains(&backup.id)
+                && !protected.contains(&(sid.clone(), backup.id.clone()))
+            {
+                app.retiring_backups.push(backup);
+            } else {
+                retained.push(backup);
+            }
+        }
+        app.backups = retained;
+        if app.retiring_backups.is_empty() {
+            continue;
+        }
+        // Journal deletion before touching volumes. Interrupted deletion resumes;
+        // a partly deleted snapshot is never advertised as a recovery point.
+        save(state)?;
+        let retiring = state.services[&sid]
+            .app
+            .as_ref()
+            .context("No app")?
+            .retiring_backups
+            .clone();
+        for backup in retiring {
+            for volume in backup.volumes.values() {
+                let response = docker_client()?
+                    .get(format!("http://localhost/volumes/{volume}"))
+                    .send()?;
+                if response.status().as_u16() == 404 {
+                    continue;
+                }
+                ensure!(
+                    response.status().is_success(),
+                    "Cannot inspect expired backup"
+                );
+                let inspected: Value = response.json()?;
+                verify_labels(&inspected["Labels"], &sid, "backup")?;
+                api(
+                    reqwest::Method::DELETE,
+                    &format!("/volumes/{volume}"),
+                    Value::Null,
+                )?;
+            }
+            state
+                .services
+                .get_mut(&sid)
+                .and_then(|s| s.app.as_mut())
+                .context("No app")?
+                .retiring_backups
+                .retain(|b| b.id != backup.id);
+            save(state)?;
+        }
+    }
+    Ok(())
+}
+fn backup_capacity(sid: &str, app: &App, restore: Option<&Backup>) -> Result<()> {
+    storage::require_capacity(0)?;
+    let mut mounts = Vec::new();
+    for volume in app.volumes.values() {
+        existing_volume(sid, volume, "data")?;
+        mounts.push(mount(volume, &format!("/sources/{}", mounts.len()), true));
+    }
+    if let Some(restore) = restore {
+        for volume in restore.volumes.values() {
+            existing_volume(sid, volume, "backup")?;
+            mounts.push(mount(volume, &format!("/sources/{}", mounts.len()), true));
+        }
+    }
+    if mounts.is_empty() {
+        return Ok(());
+    }
+    // du -b counts apparent bytes, including sparse data. Allow 10% + 64 MiB
+    // per archive for tar headers and writes during this online preflight.
+    helper(sid, "capacity", mounts, vec!["sh".into(), "-ec".into(),
+        r#"set -o pipefail; needed=0; for source in /sources/*; do bytes=$(du -sb "$source" | cut -f1); needed=$((needed + bytes + bytes / 10 + 67108864)); done; set -- $(df -Pk /sources/0 | tail -1 | awk '{print $2, $4}'); reserve=$(( $1 / 10 )); test "$reserve" -ge 5242880 || reserve=5242880; test "$2" -gt $((needed / 1024 + reserve))"#.into()], 300)
+        .context("INSUFFICIENT_CAPACITY")
+}
+fn cold_backup(
+    state: &mut State,
+    sid: &str,
+    app: &mut App,
+    backup_id: &str,
+    automatic: bool,
+) -> Result<()> {
     ensure!(app.backups.len() < 20, "BACKUP_LIMIT");
+    if automatic {
+        // Persist ownership of incomplete automatic archives before allocation.
+        // Keep them during recovery; discard them after a later successful operation.
+        app.retiring_backups.push(Backup {
+            automatic: true,
+            id: backup_id.into(),
+            created_at: 0,
+            spec: Some(app.job.spec.clone()),
+            volumes: app
+                .volumes
+                .keys()
+                .map(|key| (key.clone(), format!("ephor-backup-{sid}-{backup_id}-{key}")))
+                .collect(),
+        });
+        state.services.get_mut(sid).context("No service")?.app = Some(app.clone());
+        save(state)?;
+    }
     let mut volumes = BTreeMap::new();
     for (key, src) in &app.volumes {
         existing_volume(sid, src, "data")?;
         let dst = format!("ephor-backup-{sid}-{backup_id}-{key}");
         ensure_volume(sid, &dst, "backup", true)?;
-        // Require free space for the uncompressed archive plus 1 GiB. Pipeline-free tar
-        // and checksum failures abort without publishing an incomplete backup record.
-        helper(sid,"backup",vec![mount(src,"/source",true),mount(&dst,"/backup",false)],vec!["sh".into(),"-ec".into(),"needed=$(du -sk /source | cut -f1); available=$(df -Pk /backup | tail -1 | awk '{print $4}'); test \"$available\" -gt $((needed + 1048576)); tar -cpf /backup/data.tar -C /source .; cd /backup; sha256sum data.tar > SHA256SUMS; sync; sha256sum -c SHA256SUMS".into()],1800)?;
+        // Recheck headroom with writers stopped. Use apparent size for sparse
+        // files, then verify the completed archive before publishing it.
+        helper(sid, "backup", vec![mount(src, "/source", true), mount(&dst, "/backup", false)],
+            vec!["sh".into(), "-ec".into(),
+                r#"set -o pipefail; bytes=$(du -sb /source | cut -f1); needed=$((bytes / 1024 + bytes / 10240 + 65536)); set -- $(df -Pk /backup | tail -1 | awk '{print $2, $4}'); reserve=$(( $1 / 10 )); test "$reserve" -ge 5242880 || reserve=5242880; test "$2" -gt $((needed + reserve)); tar -cpf /backup/data.tar -C /source .; cd /backup; sha256sum data.tar > SHA256SUMS; sync; sha256sum -c SHA256SUMS"#.into()], 1800)?;
         volumes.insert(key.clone(), dst);
     }
+    app.retiring_backups.retain(|b| b.id != backup_id);
     app.backups.push(Backup {
+        automatic,
         spec: Some(app.job.spec.clone()),
         id: backup_id.into(),
         created_at: std::time::SystemTime::now()
@@ -846,6 +991,7 @@ pub(super) fn apply(state: &mut State, settings: &Settings, job: &Job) -> Result
             detached_volumes: BTreeMap::new(),
             uninitialized_volumes: Default::default(),
             backups: vec![],
+            retiring_backups: vec![],
             port: listener.local_addr()?.port(),
             access_hash: if t.web && t.id != "custom" {
                 bcrypt::hash(&job.spec.environment["ACCESS_PASSWORD"], 12)?
@@ -889,6 +1035,10 @@ pub(super) fn apply(state: &mut State, settings: &Settings, job: &Job) -> Result
             "Backup volume mismatch"
         );
     }
+    // Size all archives (and restored data) together before taking traffic down.
+    if needs_backup {
+        backup_capacity(sid, &app, restore.as_ref())?;
+    }
     let was_running = state.services.get(sid).is_some_and(|s| s.active.is_some());
     // Persist the full plan before resource creation. Failed or interrupted stateful
     // operations are stopped and explicitly resumed; data is never auto-rolled back.
@@ -909,7 +1059,8 @@ pub(super) fn apply(state: &mut State, settings: &Settings, job: &Job) -> Result
     ensure_network(sid, false)?;
     provision_volumes(state, &mut app, &old_template)?;
     if needs_backup {
-        cold_backup(sid, &mut app, &job.id).context("BACKUP_FAILED")?;
+        cold_backup(state, sid, &mut app, &job.id, job.action == "deploy")
+            .context("BACKUP_FAILED")?;
         state.services.get_mut(sid).context("No service")?.app = Some(app.clone());
         save(state)?;
     }
@@ -1235,6 +1386,152 @@ pub(super) fn contains_container(app: &App, n: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    fn retention_app() -> App {
+        let mut job = super::super::tests::job();
+        job.spec.storage_version = Some(1);
+        App {
+            job,
+            recipe_hash: String::new(),
+            provisioned: true,
+            volumes: BTreeMap::new(),
+            detached_volumes: BTreeMap::new(),
+            uninitialized_volumes: Default::default(),
+            backups: Vec::new(),
+            retiring_backups: Vec::new(),
+            port: 3000,
+            access_hash: String::new(),
+            recovery_required: false,
+        }
+    }
+    fn recovery_point(index: u64, automatic: bool) -> Backup {
+        Backup {
+            id: format!("{index:036}"),
+            automatic,
+            created_at: index,
+            volumes: BTreeMap::new(),
+            spec: Some(super::super::tests::job().spec),
+        }
+    }
+    #[test]
+    fn backup_retention_preserves_manual_legacy_and_image_dependencies() {
+        let mut app = retention_app();
+        app.backups = (1..=5).map(|i| recovery_point(i, true)).collect();
+        let manual = recovery_point(0, false);
+        let mut legacy = serde_json::to_value(&manual).unwrap();
+        legacy.as_object_mut().unwrap().remove("automatic");
+        let legacy: Backup = serde_json::from_value(legacy).unwrap();
+        assert!(!legacy.automatic);
+        app.backups.push(legacy);
+        assert_eq!(
+            expired_automatic(&app.backups),
+            (1..=3).map(|i| format!("{i:036}")).collect()
+        );
+        app.backups[0].spec.as_mut().unwrap().image = "ephor.local/backup@sha256:keep".into();
+        app.retiring_backups.push(recovery_point(6, true));
+        app.retiring_backups[0].spec.as_mut().unwrap().image =
+            "ephor.local/interrupted@sha256:keep".into();
+        assert!(retained_images(&app).contains(&"ephor.local/backup@sha256:keep"));
+        assert!(retained_images(&app).contains(&"ephor.local/interrupted@sha256:keep"));
+    }
+    #[test]
+    #[ignore = "isolated Linux Docker engine"]
+    fn storage_retention_rotates_backups_and_resumes_partial_deletion() {
+        directory(Path::new(STATE)).unwrap();
+        let mut app = retention_app();
+        let sid = app.job.service_id.clone();
+        for i in 0..6 {
+            let mut backup = recovery_point(i, i != 0);
+            let name = format!("ephor-backup-{sid}-{}-data", backup.id);
+            ensure_volume(&sid, &name, "backup", true).unwrap();
+            backup.volumes.insert("data".into(), name);
+            app.backups.push(backup);
+        }
+        let originals = app.backups.clone();
+        let mut interrupted = recovery_point(8, true);
+        // Already-deleted members of a multi-volume snapshot are valid on retry.
+        interrupted
+            .volumes
+            .insert("missing".into(), format!("ephor-backup-{sid}-missing"));
+        app.retiring_backups.push(interrupted);
+        let mut state = State::default();
+        app.recovery_required = true;
+        state.services.insert(
+            sid.clone(),
+            Service {
+                app: Some(app),
+                ..Default::default()
+            },
+        );
+        rotate_backups(&mut state, &Default::default()).unwrap();
+        assert_eq!(state.services[&sid].app.as_ref().unwrap().backups.len(), 6);
+        state
+            .services
+            .get_mut(&sid)
+            .unwrap()
+            .app
+            .as_mut()
+            .unwrap()
+            .recovery_required = false;
+        let queued = std::collections::BTreeSet::from([(sid.clone(), format!("{:036}", 1))]);
+        rotate_backups(&mut state, &queued).unwrap();
+        assert_eq!(state.services[&sid].app.as_ref().unwrap().backups.len(), 4);
+        assert!(
+            inspect(&originals[1].volumes["data"]).is_ok(),
+            "queued restore lost its snapshot"
+        );
+        rotate_backups(&mut state, &Default::default()).unwrap();
+        let app = state.services[&sid].app.as_ref().unwrap();
+        assert_eq!(
+            app.backups.iter().map(|b| b.id.clone()).collect::<Vec<_>>(),
+            vec![
+                format!("{:036}", 0),
+                format!("{:036}", 4),
+                format!("{:036}", 5)
+            ]
+        );
+        assert!(app.retiring_backups.is_empty());
+        for (i, backup) in originals.iter().enumerate() {
+            let response = docker_client()
+                .unwrap()
+                .get(format!(
+                    "http://localhost/volumes/{}",
+                    backup.volumes["data"]
+                ))
+                .send()
+                .unwrap();
+            assert_eq!(response.status().is_success(), i == 0 || i >= 4);
+        }
+        rotate_backups(&mut state, &Default::default()).unwrap();
+        // The helper must reject a large sparse source before any app mutation.
+        let mut app = state.services[&sid].app.as_ref().unwrap().clone();
+        let data = format!("ephor-data-{sid}-capacity");
+        ensure_volume(&sid, &data, "data", false).unwrap();
+        let helper_image = definitions().unwrap().helper_image;
+        d(&["pull", &helper_image], 120).unwrap();
+        app.volumes.insert("data".into(), data.clone());
+        backup_capacity(&sid, &app, None).unwrap();
+        helper(
+            &sid,
+            "fixture",
+            vec![mount(&data, "/data", false)],
+            vec![
+                "sh".into(),
+                "-ec".into(),
+                "truncate -s 1099511627776 /data/sparse".into(),
+            ],
+            30,
+        )
+        .unwrap();
+        app.volumes.insert("data".into(), data.clone());
+        assert!(backup_capacity(&sid, &app, None).is_err());
+        assert!(!app.recovery_required);
+        api(
+            reqwest::Method::DELETE,
+            &format!("/volumes/{data}"),
+            Value::Null,
+        )
+        .unwrap();
+    }
     #[test]
     fn component_log_tails_redact_before_truncating_and_preserve_utf8() {
         let secrets =
@@ -1263,6 +1560,7 @@ mod tests {
             detached_volumes: Default::default(),
             uninitialized_volumes: Default::default(),
             backups: vec![],
+            retiring_backups: vec![],
             port: 31000,
             access_hash: String::new(),
             recovery_required: true,
@@ -1318,6 +1616,7 @@ mod tests {
             detached_volumes: BTreeMap::new(),
             uninitialized_volumes: Default::default(),
             backups: vec![],
+            retiring_backups: vec![],
             port: 31000,
             access_hash: String::new(),
             recovery_required: false,
@@ -1476,6 +1775,7 @@ mod tests {
                 detached_volumes: BTreeMap::new(),
                 uninitialized_volumes: Default::default(),
                 backups: vec![],
+                retiring_backups: vec![],
                 port: 32000,
                 access_hash: String::new(),
                 recovery_required: false,
@@ -2201,6 +2501,7 @@ pub(super) fn import(
         provisioned: true,
         volumes,
         backups: vec![],
+        retiring_backups: vec![],
         port: listener.local_addr()?.port(),
         access_hash: if t.web && t.id != "custom" {
             bcrypt::hash(&job.spec.environment["ACCESS_PASSWORD"], 12)?

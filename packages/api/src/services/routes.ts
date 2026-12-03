@@ -58,6 +58,7 @@ export function servicePublicRoutes(
     "build-next",
     "build-progress",
     "build-report",
+    "storage-policy",
   ] as const)
     app.post(`/api/agent/services/${action}`, async (c) => {
       let id: string;
@@ -72,6 +73,8 @@ export function servicePublicRoutes(
       }
       await store.limit(`service-worker:${id}`, 180);
       const body = object(await c.req.json());
+      if (action === "storage-policy")
+        return c.json(await services.storagePolicy(id));
       if (action === "backup-next")
         return c.json({
           job: await new Backups(env.sql, env.secret).next(id, body.protocol),

@@ -143,6 +143,7 @@ export function createApi(
           "/api/agent/services/build-next",
           "/api/agent/services/build-progress",
           "/api/agent/services/build-report",
+          "/api/agent/services/storage-policy",
           "/api/agent/services/backup-next",
           "/api/agent/services/backup-report",
           "/api/agent/protections/enroll",

@@ -352,6 +352,53 @@ export class Services {
       updated_at: Number(r.updated_at),
     }));
   }
+  // The same window controls collection and rollback admission. History remains
+  // visible, but old local-only images must be rebuilt once outside this window.
+  async retainedLocalImages(machineId: string) {
+    return this.sql.query<{ service_id: string; digest: string }>(
+      "SELECT service_id,digest FROM (SELECT service_id,digest,ROW_NUMBER() OVER (PARTITION BY service_id ORDER BY MAX(created_at) DESC,digest) AS position FROM ephor_deployment WHERE machine_id=$1 AND status='succeeded' AND action IN ('deploy','rollback') AND digest LIKE 'ephor.local/%' GROUP BY service_id,digest) retained WHERE position<=3",
+      [machineId],
+    );
+  }
+  async storagePolicy(machineId: string) {
+    const protectedImages = new Set<string>();
+    const protectedBackups: { serviceId: string; backupId: string }[] = [];
+    for (const row of await this.retainedLocalImages(machineId))
+      protectedImages.add(row.digest);
+    for (const row of await this.sql.query<ServiceRow>(
+      "SELECT * FROM ephor_service WHERE machine_id=$1",
+      [machineId],
+    )) {
+      protectedImages.add(
+        (await this.secrets.open<ServiceSpec>(row.id, row.config)).image,
+      );
+      const current = await this.deployedSnapshot(row);
+      if (current) protectedImages.add(current.spec.image);
+    }
+    for (const row of await this.sql.query<DeploymentRow>(
+      "SELECT * FROM ephor_deployment WHERE machine_id=$1 AND status IN ('queued','running')",
+      [machineId],
+    )) {
+      protectedImages.add(
+        (await this.secrets.open<ServiceSpec>(row.id, row.spec)).image,
+      );
+      if (row.backup_id)
+        protectedBackups.push({
+          serviceId: row.service_id,
+          backupId: row.backup_id,
+        });
+    }
+    for (const row of await this.sql.query<{ digest: string | null }>(
+      "SELECT digest FROM ephor_build WHERE machine_id=$1 AND status IN ('running','built')",
+      [machineId],
+    ))
+      if (row.digest) protectedImages.add(row.digest);
+    return {
+      version: 1,
+      protectedImages: [...protectedImages],
+      protectedBackups,
+    };
+  }
   async queue(
     id: unknown,
     action: string,
@@ -434,6 +481,18 @@ export class Services {
         [serviceId(options.deploymentId), row.id],
       );
       if (!previous?.digest) throw new AuthError("ROLLBACK_UNAVAILABLE", 409);
+      if (
+        previous.digest.startsWith("ephor.local/") &&
+        previous.id !== row.current_deployment
+      ) {
+        const retained = await this.retainedLocalImages(row.machine_id);
+        if (
+          !retained.some(
+            (r) => r.service_id === row.id && r.digest === previous.digest,
+          )
+        )
+          throw new AuthError("ROLLBACK_IMAGE_EXPIRED", 409);
+      }
       config = await this.secrets.open<ServiceSpec>(previous.id, previous.spec);
       config.image = previous.digest;
     }

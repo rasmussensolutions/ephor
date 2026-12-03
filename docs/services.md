@@ -235,3 +235,53 @@ prune expired samples; the server timer and Workers cron also prune every five m
 when idle. Thus old samples are never returned after 24 hours and idle physical cleanup
 can lag by up to five minutes while the panel is running. Worker payloads cannot choose
 sample timestamps or write another machine's services. History requires owner sign-in.
+
+## Automatic local storage retention
+
+Updated panels and deployment workers (daemon 0.2.8+) enable storage retention by default. Install
+both updates; an older or unreachable panel cannot provide the image reference
+inventory, so the worker defers automatic deletion rather than guessing.
+
+The worker checks storage at startup, every five minutes, and after deployments,
+under the same exclusive lock as builds, deployments, and backups. It removes only
+unused images carrying the Ephor service label and the generated
+`ephor.local/<service-id>:<build-id>` tag. It retains the three latest distinct
+successfully deployed local images per service, plus any image required by current
+configuration, active or previous worker revisions, any Docker container, queued
+operations, pending build receipts, or retained recovery points. Images less than
+one hour old have an additional grace period. Foreign tags, unlabelled images,
+registry images, and arbitrary host files are never pruned. Deletion uses immutable
+image IDs without force; Docker conflicts defer cleanup.
+
+Deployment history remains available. Local-image rollback is limited to the
+three-version retention window and the current deployment; rebuild an older commit
+to deploy it again. Registry-backed images are not subject to this local policy.
+A retained backup can pin an older local image independently of the rollback window.
+
+Persistent services still take a consistent cold snapshot before redeployment.
+The worker now retains only the two latest **automatic deployment snapshots** after
+a successful operation. Manual recovery points, pre-restore safety copies, and
+legacy snapshots without a recorded purpose are preserved. The existing limit of
+20 total recovery points still applies; owners must remove manual/legacy copies
+when they reach that limit. Existing legacy snapshots are not reclassified or
+silently removed on upgrade.
+
+Backup expiration is journaled before volume deletion and resumes after a crash.
+Recovery-required apps retain their snapshots and images; queued restores pin their
+selected snapshots. Incomplete automatic archives are
+tracked before allocation and cleaned only after recovery completes. Live data,
+detached data volumes, and off-site backup history are never removed by retention.
+
+Capacity checks reserve the greater of **5 GiB or 10% of the filesystem** on both
+the Docker storage and Ephor build-workspace filesystems. Builds need an additional
+5 GiB to start and check the reserve during execution. Before stopping a persistent
+app, the worker measures all source volumes and any restore archives together,
+including sparse-file apparent sizes and archive overhead. If the operation cannot
+fit while preserving headroom, it fails with `INSUFFICIENT_CAPACITY` before taking
+the app offline. These checks do not impose a quota on data written by running apps
+or other host processes; growing live datasets still need monitoring and capacity.
+
+For an existing full machine, automatic image collection can reclaim eligible old
+builds once both components are upgraded. Legacy backups, migration files, foreign
+images, and shared Docker build caches require a separate reviewed cleanup. Do not
+use a global volume prune: unattached Ephor backup volumes contain recovery data.

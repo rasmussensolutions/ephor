@@ -183,7 +183,7 @@ impl Progress<'_> {
                 if self.last.elapsed() > Duration::from_secs(10) {
                     self.send()?;
                     ensure!(
-                        free_space() > 2 * 1024 * 1024 * 1024,
+                        storage::require_capacity(0).is_ok(),
                         "INSUFFICIENT_CAPACITY"
                     );
                 }
@@ -215,14 +215,6 @@ impl Progress<'_> {
             .args(args);
         self.run(&mut cmd, seconds)
     }
-}
-fn free_space() -> u64 {
-    sysinfo::Disks::new_with_refreshed_list()
-        .iter()
-        .filter(|d| Path::new(STATE).starts_with(d.mount_point()))
-        .max_by_key(|d| d.mount_point().as_os_str().len())
-        .map(|d| d.available_space())
-        .unwrap_or(0)
 }
 fn git(
     progress: &mut Progress<'_>,
@@ -297,7 +289,7 @@ fn execute(progress: &mut Progress<'_>) -> Result<String> {
     system.refresh_memory();
     ensure!(
         system.available_memory() > u64::from(b.build_memory_mb) * 1024 * 1024 + 256 * 1024 * 1024
-            && free_space() > 5 * 1024 * 1024 * 1024,
+            && storage::require_capacity(5 * 1024 * 1024 * 1024).is_ok(),
         "INSUFFICIENT_CAPACITY"
     );
     let builds = Path::new(STATE).join("builds");

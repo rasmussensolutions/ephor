@@ -187,3 +187,12 @@ running, then use `restic unlock` to remove stale locks. Never use
 `--remove-all` while another operation might be active. Storage-key rotation is
 available on the destination card; it requires a new successful connection check.
 Download fresh recovery kits after rotation so their storage credentials stay current.
+
+## Local deployment snapshot retention
+
+Updated workers automatically rotate pre-deployment recovery points, keeping the
+two most recent after successful operations. This is separate from the off-site
+Restic retention policy above. Manual recovery points, pre-restore safety copies,
+and legacy snapshots without purpose metadata remain owner-managed. See
+[automatic local storage retention](services.md#automatic-local-storage-retention)
+for image dependencies, capacity checks, crash recovery, and upgrade behavior.

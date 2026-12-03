@@ -254,6 +254,8 @@ const messages: Record<string, string> = {
     "Could not read this repository. Check that the GitHub App has access and the selected branch still exists.",
   AUTO_DEPLOY_DISABLED_OR_STALE:
     "Automatic deployments are paused or this build has been superseded.",
+  ROLLBACK_IMAGE_EXPIRED:
+    "This local image is outside the three-version retention window. Rebuild the desired commit to deploy it again.",
   ROLLBACK_UNAVAILABLE:
     "That deployment has no successful image available for rollback.",
   DEPLOYMENT_NOT_QUEUED:
