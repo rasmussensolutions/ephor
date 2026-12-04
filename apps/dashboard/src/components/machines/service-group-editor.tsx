@@ -1,20 +1,23 @@
 import type { ServicePresentation } from "@ephor/api/services";
 import { DotsThreeVerticalIcon } from "@phosphor-icons/react/dist/csr/DotsThreeVertical";
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
+  Dialog,
+  DialogBody,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import { groupPalette, savePresentation } from "@/lib/service-presentation";
 import type { Service } from "@/lib/services";
 
 export function ServiceGroupEditor({ service }: { service: Service }) {
   const inputId = useId();
+  const inputRef = useRef<HTMLInputElement>(null);
   const currentName = service.presentation?.groupName ?? service.name;
   const [open, setOpen] = useState(false),
     [name, setName] = useState(currentName),
@@ -23,46 +26,52 @@ export function ServiceGroupEditor({ service }: { service: Service }) {
     ),
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
-  const [trigger, setTrigger] = useState<HTMLElement | null>(null);
   return (
-    <>
-      <Button
-        size="icon-sm"
-        variant="ghost"
-        className="text-muted-foreground hover:text-foreground"
-        aria-label={`Edit group ${currentName}`}
-        title="Group name and color"
-        onClick={(event) => {
-          setTrigger(event.currentTarget);
+    <Dialog
+      open={open}
+      onOpenChange={(next, details) => {
+        if (busy) {
+          details.cancel();
+          return;
+        }
+        if (next) {
           setName(currentName);
           setColor(service.presentation?.groupColor ?? "neutral");
           setError("");
-          setOpen(true);
-        }}
+        }
+        setOpen(next);
+      }}
+    >
+      <DialogTrigger
+        render={
+          <Button
+            size="icon-sm"
+            variant="ghost"
+            className="text-muted-foreground hover:text-foreground"
+            aria-label={`Edit group ${currentName}`}
+            title="Group name and color"
+          />
+        }
       >
-        <DotsThreeVerticalIcon size={20} />
-      </Button>
-      <Sheet
-        open={open}
-        onOpenChange={(next, details) => {
-          if (busy) details.cancel();
-          else setOpen(next);
-        }}
+        <DotsThreeVerticalIcon aria-hidden="true" size={20} />
+      </DialogTrigger>
+      <DialogContent
+        className="sm:max-w-md"
+        initialFocus={inputRef}
+        showCloseButton={!busy}
       >
-        <SheetContent
-          finalFocus={() => trigger}
-          className="p-6 pt-12 data-[side=right]:w-full data-[side=right]:sm:max-w-md"
-        >
-          <SheetHeader className="px-0">
-            <SheetTitle>Edit group</SheetTitle>
-            <SheetDescription>
-              Give these related services a shared name and color.
-            </SheetDescription>
-          </SheetHeader>
+        <DialogHeader>
+          <DialogTitle>Edit group</DialogTitle>
+          <DialogDescription>
+            Change the group name and color.
+          </DialogDescription>
+        </DialogHeader>
+        <DialogBody>
           <form
             className="space-y-6"
             onSubmit={async (event) => {
               event.preventDefault();
+              if (busy || !name.trim()) return;
               setBusy(true);
               setError("");
               try {
@@ -84,6 +93,7 @@ export function ServiceGroupEditor({ service }: { service: Service }) {
               Group name
               <Input
                 id={inputId}
+                ref={inputRef}
                 className="mt-2"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
@@ -120,22 +130,28 @@ export function ServiceGroupEditor({ service }: { service: Service }) {
                 {error}
               </p>
             )}
-            <div className="flex gap-2">
-              <Button type="submit" disabled={busy || !name.trim()}>
-                {busy ? "Saving…" : "Save group"}
-              </Button>
+            <div className="flex justify-end gap-2">
               <Button
                 type="button"
-                variant="outline"
+                variant="raised"
+                size="action"
                 disabled={busy}
                 onClick={() => setOpen(false)}
               >
                 Cancel
               </Button>
+              <Button
+                type="submit"
+                variant="gradient"
+                size="action"
+                disabled={busy || !name.trim()}
+              >
+                {busy ? "Saving…" : "Save group"}
+              </Button>
             </div>
           </form>
-        </SheetContent>
-      </Sheet>
-    </>
+        </DialogBody>
+      </DialogContent>
+    </Dialog>
   );
 }

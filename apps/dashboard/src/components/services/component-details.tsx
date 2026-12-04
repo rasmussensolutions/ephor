@@ -26,12 +26,14 @@ export function ComponentDetails({
   name,
   initial,
   onApp,
+  onServiceSettings,
   initialSection,
 }: {
   id: string;
   name: string;
   initial: { data: ServiceList; machines: MachineList };
   onApp?: () => void;
+  onServiceSettings: () => void;
   initialSection?: "Storage";
 }) {
   const { data, error } = useServices(initial, id);
@@ -107,7 +109,7 @@ export function ComponentDetails({
           </button>
         ))}
       </fieldset>
-      <div className="min-h-0 flex-1 space-y-7 overflow-y-auto overscroll-contain px-5 py-6 sm:px-10 sm:py-8">
+      <div className="min-h-0 flex-1 space-y-7 overflow-y-auto overscroll-contain px-5 py-6 [scrollbar-gutter:stable] sm:px-10 sm:py-8">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <Button
             variant="ghost"
@@ -117,7 +119,12 @@ export function ComponentDetails({
           >
             <ArrowLeftIcon /> {service.name}
           </Button>
-          <ServiceStatus status={componentStatus(service, name)} />
+          <div className="flex flex-wrap items-center gap-3">
+            <Button variant="outline" size="sm" onClick={onServiceSettings}>
+              Service settings
+            </Button>
+            <ServiceStatus status={componentStatus(service, name)} />
+          </div>
         </div>
         {error && (
           <p role="alert" className="text-sm text-destructive">

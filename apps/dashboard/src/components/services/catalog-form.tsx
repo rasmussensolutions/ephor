@@ -97,7 +97,7 @@ export function CatalogForm({
         r.id,
         r.deploymentError
           ? `App saved. ${errorMessage(r.deploymentError)}`
-          : "App deployment queued. Open Setup & data for access credentials and backups.",
+          : "App deployment queued. Open Settings for access credentials and backups.",
       );
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not deploy app.");

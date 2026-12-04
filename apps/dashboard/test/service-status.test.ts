@@ -112,3 +112,9 @@ test("a cached healthy report stays healthy while the resumed tab refreshes", ()
   service.observedAt = Date.now();
   assert.equal(serviceStatus(service, data), "Unavailable");
 });
+
+test("pending deletion takes priority over stale runtime and deployment reports", () => {
+  const { service, data } = fixture("succeeded");
+  service.deletionPending = true;
+  assert.equal(serviceStatus(service, data), "Deleting");
+});

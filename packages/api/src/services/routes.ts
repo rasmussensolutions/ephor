@@ -201,7 +201,7 @@ export function serviceOwnerRoutes(app: Hono, env: AuthEnvironment) {
   });
   app.get("/api/services/catalog", (c) => c.json({ apps: catalog() }));
   app.get("/api/services/:id", async (c) => {
-    const row = await services.get(c.req.param("id"));
+    const row = await services.get(c.req.param("id"), true);
     const [items, deployments, workers, history] = await Promise.all([
       services.list(row.id),
       services.history(row.id),
@@ -385,6 +385,9 @@ export function serviceOwnerRoutes(app: Hono, env: AuthEnvironment) {
       await builds.setEnvironment(c.req.param("id"), body.buildEnvironment);
     return c.json({ ok: true });
   });
+  app.post("/api/services/:id/delete", async (c) =>
+    c.json(await services.delete(c.req.param("id"))),
+  );
   app.post("/api/services/:id/action", async (c) => {
     const body = object(await c.req.json());
     const row = await services.get(c.req.param("id"));

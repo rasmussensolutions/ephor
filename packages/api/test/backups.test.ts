@@ -250,6 +250,33 @@ test("restores create separate services using snapshot credentials, work with th
     }),
   ).rejects.toThrow("BACKUP_ARCHITECTURE_MISMATCH");
 });
+test("offsite backups remain restorable after their service is deleted", async () => {
+  const f = await configured();
+  const backup = await f.backups.queue(f.plan.id);
+  await f.backups.next(f.source.id, 4);
+  await f.backups.report(f.source.id, {
+    id: backup.id,
+    status: "succeeded",
+    snapshot: "c".repeat(64),
+  });
+  await f.services.delete(f.service.id);
+  const stop = await f.services.next(f.source.id, 4);
+  await f.services.report(f.source.id, { id: stop?.id, status: "succeeded" });
+  await expect(f.services.get(f.service.id)).rejects.toThrow(
+    "SERVICE_NOT_FOUND",
+  );
+  const restored = await f.backups.restore({
+    backupId: backup.id,
+    machineId: f.target.id,
+    name: "Recovered",
+  });
+  const task = await f.backups.next(f.target.id, 4);
+  expect(task?.snapshot).toBe("c".repeat(64));
+  expect(task?.job?.spec.environment).toEqual(f.cfg.config.environment);
+  expect((await f.services.get(restored.serviceId)).machine_id).toBe(
+    f.target.id,
+  );
+});
 test("backup endpoints require owner, exact origin and fresh passkey; recovery export is explicit and no-store", async () => {
   const f = await configured();
   expect((await f.app.request("/api/backups")).status).toBe(401);

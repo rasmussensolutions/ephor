@@ -193,6 +193,76 @@
 }
 
 @layer components {
+  .route-splash {
+    display: grid;
+    min-height: 100dvh;
+    place-content: center;
+    padding: 1.5rem;
+  }
+
+  [data-scroll-restoration-id="dashboard-content"]:has(.route-splash) {
+    position: relative;
+  }
+
+  [data-scroll-restoration-id="dashboard-content"] .route-splash {
+    position: absolute;
+    inset: 0;
+    min-height: 0;
+    pointer-events: none;
+  }
+
+  .route-splash-mark {
+    width: clamp(4.2rem, 14vw, 5.6rem);
+    aspect-ratio: 1;
+    overflow: visible;
+  }
+
+  .route-splash-outline {
+    stroke: var(--muted-foreground);
+    stroke-width: 2.8;
+    opacity: 0.45;
+  }
+
+  .route-splash-highlight {
+    display: none;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .route-splash-outline {
+      opacity: 0.32;
+    }
+
+    .route-splash-highlight {
+      display: inline;
+      stroke: var(--foreground);
+      stroke-width: 3.6;
+      stroke-dasharray: 0.26 1.06;
+      stroke-dashoffset: 0.29;
+      filter: drop-shadow(
+          0 0 2px light-dark(rgb(0 0 0 / 48%), rgb(255 255 255 / 90%))
+        )
+        drop-shadow(
+          0 0 5px light-dark(rgb(0 0 0 / 40%), rgb(255 255 255 / 78%))
+        );
+      animation: route-splash-sweep 1.65s linear infinite;
+    }
+
+    .route-splash-stroke:nth-child(2) .route-splash-highlight {
+      animation-delay: 150ms;
+    }
+
+    .route-splash-stroke:nth-child(3) .route-splash-highlight {
+      animation-delay: 300ms;
+    }
+  }
+
+  @keyframes route-splash-sweep {
+    70%,
+    to {
+      stroke-dashoffset: -1.03;
+    }
+  }
+
   .settings-surface,
   [data-slot="table-container"]:not([data-variant="layered"]) {
     @apply border bg-card;

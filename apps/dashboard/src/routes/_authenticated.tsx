@@ -84,7 +84,7 @@ function DashboardLayout() {
                 className={
                   projectPage
                     ? "min-h-0 flex-1 overflow-hidden"
-                    : "min-h-0 flex-1 overflow-y-auto overscroll-y-none"
+                    : "min-h-0 flex-1 overflow-y-auto overscroll-y-none [scrollbar-gutter:stable]"
                 }
               >
                 <div

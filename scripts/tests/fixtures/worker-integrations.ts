@@ -1,5 +1,6 @@
 import { AiIntegration } from "../../../packages/api/src/ai/store";
-import type { Sql } from "../../../packages/api/src/auth/store";
+import { randomToken, type Sql } from "../../../packages/api/src/auth/store";
+import { MachineStore } from "../../../packages/api/src/machines/store";
 import {
   fetchClientMetadata,
   resolveClient,
@@ -10,6 +11,7 @@ import { Providers } from "../../../packages/api/src/panel/release/providers";
 import { dnsRecords } from "../../../packages/api/src/services/domains";
 import { githubSource } from "../../../packages/api/src/services/github";
 import { GitHubApp } from "../../../packages/api/src/services/github-app";
+import { Services } from "../../../packages/api/src/services/store";
 
 // Test-only entrypoint. Native fetch runs inside workerd; the host intercepts
 // outbound requests, so no GitHub Apps, AI requests or emails are created.
@@ -36,6 +38,51 @@ export default {
     const origin = "https://ephor.example.com";
     const scenario = new URL(request.url).pathname.slice(1);
     try {
+      if (scenario === "service-deletion") {
+        const machines = new MachineStore(sql);
+        const machine = await machines.create("deletion fixture");
+        await machines.enroll(machine.token, randomToken());
+        const services = new Services(sql, secret);
+        await services.enroll(
+          await services.issueWorker(machine.id),
+          randomToken(),
+        );
+        await services.next(machine.id, 8);
+        const create = () =>
+          services.create(
+            {
+              machineId: machine.id,
+              name: "delete me",
+              spec: { image: "docker.io/library/nginx:stable", port: 3000 },
+            },
+            { type: "image" },
+          );
+        const empty = await create();
+        const deletedEmpty = (await services.delete(empty.id)).deleted;
+        const failed = await create();
+        const deployment = await services.queue(failed.id, "deploy");
+        await services.next(machine.id, 8);
+        await services.report(machine.id, {
+          id: deployment.id,
+          status: "failed",
+          error: "HEALTH_CHECK_FAILED",
+        });
+        await services.delete(failed.id);
+        const stop = await services.next(machine.id, 8);
+        await services.report(machine.id, {
+          id: stop?.id,
+          status: "succeeded",
+        });
+        await services.report(machine.id, {
+          id: stop?.id,
+          status: "succeeded",
+        });
+        return Response.json({
+          deletedEmpty,
+          stopAction: stop?.action,
+          remaining: (await services.list()).length,
+        });
+      }
       if (scenario === "cimd")
         return Response.json(
           await resolveClient(

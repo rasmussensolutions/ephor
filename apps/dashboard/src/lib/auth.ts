@@ -107,6 +107,12 @@ const messages: Record<string, string> = {
   INVALID_DISPLAY_NAME:
     "Enter a name between 1 and 80 characters, without control characters.",
   INVALID_GROUP_COLOR: "Choose one of the available group colors.",
+  SERVICE_DELETING:
+    "This service is being deleted. Wait for the machine to finish stopping it.",
+  SERVICE_DELETE_MACHINE_REVOKED:
+    "This machine’s access was revoked, so Ephor cannot stop its workloads before deleting the service.",
+  SERVICE_DELETE_BUSY:
+    "Wait for the running deployment or backup to finish, then delete the service again.",
   SERVICE_GROUP_NOT_FOUND: "Only apps with multiple components have a group.",
   PRESENTATION_CHANGED:
     "Another name changed while you were saving. Try again.",
@@ -172,7 +178,7 @@ const messages: Record<string, string> = {
   CATALOG_ROLLBACK_BLOCKED:
     "Use a recovery point to restore a stateful app. Image rollback cannot restore its data.",
   CATALOG_RECOVERY_REQUIRED:
-    "The operation failed. Data is retained. Check Setup & data before resuming the app.",
+    "The operation failed. Data is retained. Check Settings before resuming the app.",
   BACKUP_LIMIT:
     "This app has 20 recovery points. Delete an unneeded recovery point before restarting or backing up.",
   BACKUP_FAILED:

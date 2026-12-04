@@ -1,8 +1,17 @@
 import { createFileRoute, useRouter } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { ConnectionPermissions } from "@/components/connection-permissions";
 import { SettingsPage, SettingsSection } from "@/components/settings-layout";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogBody,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { api, reauthenticate } from "@/lib/auth";
 import { type ConnectionPolicy, readPolicy } from "@/lib/mcp";
@@ -51,9 +60,6 @@ function Connections() {
     [token, setToken] = useState("");
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
-  const [editing, setEditing] = useState<Data["connections"][number] | null>(
-    null,
-  );
   const [policy, setPolicy] = useState<ConnectionPolicy>(() =>
     readPolicy(
       projects.map((p) => p.id),
@@ -79,25 +85,6 @@ function Connections() {
       setBusy(false);
     }
   }
-  function editConnection(connection: Data["connections"][number] | null) {
-    const p = connection ? JSON.parse(connection.policy) : {};
-    setEditing(connection);
-    setName(connection?.name ?? "My AI agent");
-    setPolicy(
-      connection
-        ? { ...readPolicy(), ...p, execution: p.execution ?? "approval" }
-        : readPolicy(
-            projects.map((p) => p.id),
-            machines.map((m) => m.id),
-          ),
-    );
-    setToken("");
-    setError("");
-    if (connection)
-      document
-        .getElementById("connection-permissions")
-        ?.scrollIntoView({ behavior: "smooth" });
-  }
   return (
     <SettingsPage
       title="MCP"
@@ -118,24 +105,8 @@ function Connections() {
           through MCP.
         </p>
       </div>
-      <SettingsSection
-        title={
-          editing
-            ? `Edit permissions: ${editing.name}`
-            : "Connection permissions"
-        }
-      >
-        <div
-          id="connection-permissions"
-          className="settings-surface space-y-4 rounded-xl p-5"
-        >
-          {editing && (
-            <p className="text-sm text-muted-foreground">
-              Save with your passkey to apply these permissions to the existing
-              connection. Its credentials and expiration date stay the same.
-              Changes do not cancel work already running.
-            </p>
-          )}
+      <SettingsSection title="Connection permissions">
+        <div className="settings-surface space-y-4 rounded-xl p-5">
           <label
             htmlFor="mcp-connection-name"
             className="block space-y-2 text-sm"
@@ -161,49 +132,24 @@ function Connections() {
             workload access to its configured secrets; review repository,
             domains and changes carefully.
           </p>
-          {editing ? (
-            <div className="flex gap-2">
-              <Button
-                disabled={busy || !name.trim()}
-                onClick={() =>
-                  void run(async () => {
-                    await api("/mcp/connections/update", {
-                      id: editing.id,
-                      name,
-                      policy,
-                      previousName: editing.name,
-                      previousPolicy: editing.policy,
-                    });
-                    editConnection(null);
-                  })
-                }
-              >
-                Save permissions
-              </Button>
-              <Button
-                variant="outline"
-                disabled={busy}
-                onClick={() => editConnection(null)}
-              >
-                Cancel editing
-              </Button>
-            </div>
-          ) : (
-            <Button
-              disabled={busy || !name.trim()}
-              onClick={() =>
-                void run(async () => {
-                  const result = await api<{ token: string }>(
-                    "/mcp/connections",
-                    { name, policy, days: 30 },
-                  );
-                  setToken(result.token);
-                })
-              }
-            >
-              Create access token
-            </Button>
-          )}
+          <Button
+            disabled={busy || !name.trim()}
+            onClick={() =>
+              void run(async () => {
+                const result = await api<{ token: string }>(
+                  "/mcp/connections",
+                  {
+                    name,
+                    policy,
+                    days: 30,
+                  },
+                );
+                setToken(result.token);
+              })
+            }
+          >
+            Create access token
+          </Button>
           {token && (
             <div className="space-y-3 rounded-lg border p-4">
               <p className="text-sm">
@@ -341,7 +287,7 @@ function Connections() {
                       Execution:{" "}
                       {p.execution === "direct"
                         ? "From chat"
-                        : "Legacy panel approvals — edit permissions to enable actions from chat"}
+                        : "Legacy panel approvals — edit this connection to enable actions from chat"}
                     </p>
                     <p>
                       Repository discovery:{" "}
@@ -352,13 +298,12 @@ function Connections() {
               })()}
             </div>
             {!c.revoked && Number(c.expires_at) > Date.now() && (
-              <Button
+              <EditConnectionDialog
+                connection={c}
+                projects={projects}
+                machines={machines}
                 disabled={busy}
-                variant="outline"
-                onClick={() => editConnection(c)}
-              >
-                Edit permissions
-              </Button>
+              />
             )}
             {!!c.revoked && (
               <Button
@@ -372,7 +317,6 @@ function Connections() {
                   )
                     void run(async () => {
                       await api("/mcp/delete", { id: c.id });
-                      if (editing?.id === c.id) editConnection(null);
                     });
                 }}
               >
@@ -396,5 +340,145 @@ function Connections() {
         ))}
       </SettingsSection>
     </SettingsPage>
+  );
+}
+
+function connectionDraft(connection: Data["connections"][number]) {
+  const saved = JSON.parse(connection.policy) as Partial<ConnectionPolicy>;
+  return {
+    name: connection.name,
+    policy: {
+      ...readPolicy(),
+      ...saved,
+      execution: saved.execution ?? "approval",
+    },
+    previousName: connection.name,
+    previousPolicy: connection.policy,
+  };
+}
+
+function EditConnectionDialog({
+  connection,
+  projects,
+  machines,
+  disabled,
+}: {
+  connection: Data["connections"][number];
+  projects: { id: string; name: string }[];
+  machines: { id: string; name: string }[];
+  disabled: boolean;
+}) {
+  const router = useRouter();
+  const inputId = useId();
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState(() => connectionDraft(connection));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next, details) => {
+        if (busy) {
+          details.cancel();
+          return;
+        }
+        if (next) {
+          setDraft(connectionDraft(connection));
+          setError("");
+        }
+        setOpen(next);
+      }}
+    >
+      <DialogTrigger render={<Button disabled={disabled} variant="outline" />}>
+        Edit connection
+      </DialogTrigger>
+      <DialogContent initialFocus={inputRef} showCloseButton={!busy}>
+        <DialogHeader>
+          <DialogTitle>Edit connection</DialogTitle>
+          <DialogDescription>
+            Update the connection name and permissions with your passkey.
+          </DialogDescription>
+        </DialogHeader>
+        <DialogBody>
+          <form
+            className="space-y-4"
+            onSubmit={async (event) => {
+              event.preventDefault();
+              const name = draft.name.trim();
+              if (busy || !name) return;
+              setBusy(true);
+              setError("");
+              try {
+                await reauthenticate();
+                await api("/mcp/connections/update", {
+                  id: connection.id,
+                  ...draft,
+                  name,
+                });
+                await router.invalidate();
+                setOpen(false);
+              } catch (e) {
+                setError(e instanceof Error ? e.message : "Request failed.");
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            <label htmlFor={inputId} className="grid gap-2 text-sm">
+              Connection name
+              <Input
+                id={inputId}
+                ref={inputRef}
+                value={draft.name}
+                maxLength={80}
+                required
+                disabled={busy}
+                onChange={(event) =>
+                  setDraft((current) => ({
+                    ...current,
+                    name: event.target.value,
+                  }))
+                }
+              />
+            </label>
+            <ConnectionPermissions
+              policy={draft.policy}
+              onChange={(policy) =>
+                setDraft((current) => ({ ...current, policy }))
+              }
+              projects={projects}
+              machines={machines}
+              disabled={busy}
+            />
+            {error && (
+              <p role="alert" className="text-sm text-destructive">
+                {error}
+              </p>
+            )}
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="raised"
+                size="action"
+                disabled={busy}
+                onClick={() => setOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                variant="gradient"
+                size="action"
+                disabled={busy || !draft.name.trim()}
+              >
+                {busy ? "Saving…" : "Save changes"}
+              </Button>
+            </div>
+          </form>
+        </DialogBody>
+      </DialogContent>
+    </Dialog>
   );
 }

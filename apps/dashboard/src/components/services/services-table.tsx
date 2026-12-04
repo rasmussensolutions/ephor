@@ -27,6 +27,7 @@ import {
   serviceStatus,
   uptime,
 } from "@/lib/services";
+import { ServiceActions } from "./service-actions";
 import { ServiceDrawer } from "./service-drawer";
 import { ServiceIcon } from "./service-icon";
 import { ServiceStatus } from "./service-status";
@@ -100,6 +101,7 @@ export function ServicesTable({
               "Uptime",
               ...(machines ? [] : ["Port"]),
               ...(hasGroups ? [""] : []),
+              "Actions",
             ].map((label, i) => (
               <TableHead key={label || i} scope="col">
                 {label || (
@@ -143,14 +145,18 @@ export function ServicesTable({
               : totalMetrics;
             const memoryLimit =
               totalMetrics?.memoryLimitBytes ?? s.spec.memoryMb * 1024 ** 2;
-            return (
+            const row = (
               <TableRow
                 key={component ? `${s.id}/${component.name}` : s.id}
                 className={
                   component ? "cursor-pointer bg-muted/10" : "cursor-pointer"
                 }
                 onClick={(e) => {
-                  if ((e.target as HTMLElement).closest("a,button")) return;
+                  if (
+                    !e.currentTarget.contains(e.target as Node) ||
+                    (e.target as HTMLElement).closest("a,button")
+                  )
+                    return;
                   openService(
                     s,
                     e.currentTarget.querySelector<HTMLElement>(
@@ -300,13 +306,23 @@ export function ServicesTable({
                     )}
                   </TableCell>
                 )}
+                <TableCell className="w-10 text-right">
+                  {!component && <ServiceActions service={s} group={grouped} />}
+                </TableCell>
               </TableRow>
+            );
+            return component ? (
+              row
+            ) : (
+              <ServiceActions key={s.id} service={s} group={grouped}>
+                {row}
+              </ServiceActions>
             );
           })}
           {!services.length && (
             <TableRow>
               <TableCell
-                colSpan={hasGroups ? 7 : 6}
+                colSpan={hasGroups ? 8 : 7}
                 className="h-40 text-center text-muted-foreground"
               >
                 {emptyMessage}

@@ -43,6 +43,7 @@ export interface ServiceRow extends Record<string, unknown> {
   auto_deploy: number;
   last_run: number;
   current_deployment: string | null;
+  deletion_job: string | null;
 }
 export interface DeploymentRow extends Record<string, unknown> {
   id: string;
@@ -116,13 +117,96 @@ export class Services {
         }
       : null;
   }
-  async get(id: unknown) {
+  async get(id: unknown, allowDeleting = false) {
     const [row] = await this.sql.query<ServiceRow>(
       "SELECT * FROM ephor_service WHERE id = $1",
       [serviceId(id)],
     );
     if (!row) throw new AuthError("SERVICE_NOT_FOUND", 404);
+    if (row.deletion_job && !allowDeleting)
+      throw new AuthError("SERVICE_DELETING", 409);
     return row;
+  }
+  async delete(id: unknown) {
+    const row = await this.get(id, true);
+    const remove = async () => {
+      const jobId = row.deletion_job ?? crypto.randomUUID();
+      // The service row and admission triggers fence new jobs while deletion is pending.
+      const claimed = await this.sql.query<ServiceRow>(
+        "UPDATE ephor_service SET deletion_job=$2,auto_deploy=0 WHERE id=$1 AND (deletion_job IS NULL OR deletion_job=$2) AND NOT EXISTS (SELECT 1 FROM ephor_deployment WHERE service_id=$1 AND status='running') AND NOT EXISTS (SELECT 1 FROM ephor_backup_job WHERE service_id=$1 AND status IN ('queued','running')) RETURNING *",
+        [row.id, jobId],
+      );
+      const current = claimed[0];
+      if (!current) {
+        if (row.deletion_job) return { deleted: false };
+        throw new AuthError("SERVICE_DELETE_BUSY", 409);
+      }
+      await this.sql.query(
+        "UPDATE ephor_build SET status='cancelled',updated_at=$2 WHERE service_id=$1 AND status IN ('queued','running','built')",
+        [row.id, Date.now()],
+      );
+      await this.sql.query(
+        "UPDATE ephor_deployment SET status='cancelled',updated_at=$2 WHERE service_id=$1 AND id<>$3 AND status='queued'",
+        [row.id, Date.now(), jobId],
+      );
+      const [attempted] = await this.sql.query(
+        "SELECT id FROM ephor_deployment WHERE service_id=$1 AND status IN ('running','succeeded','failed') LIMIT 1",
+        [row.id],
+      );
+      if (!attempted && !current.current_deployment && !current.runtime) {
+        await this.finishDeletion(current);
+        return { deleted: true };
+      }
+      const deployed = await this.deployedSnapshot(current);
+      const config =
+        deployed?.spec ??
+        (await this.secrets.open<ServiceSpec>(current.id, current.config));
+      const domains = deployed?.domains ?? readDomains(current);
+      await this.sql.query(
+        "INSERT INTO ephor_deployment (id,service_id,machine_id,action,spec,status,created_at,updated_at,domains,protocol) VALUES ($1,$2,$3,'stop',$4,'queued',$5,$5,$6,$7) ON CONFLICT DO NOTHING",
+        [
+          jobId,
+          current.id,
+          current.machine_id,
+          await this.secrets.seal(jobId, config),
+          Date.now(),
+          JSON.stringify(domains),
+          requiredProtocol(config),
+        ],
+      );
+      await new AuthStore(this.sql).audit("service.delete_requested", row.id);
+      return { deleted: false };
+    };
+    const [machine] = await this.sql.query<{ state: string }>(
+      "SELECT state FROM ephor_machine WHERE id=$1",
+      [row.machine_id],
+    );
+    if (machine?.state !== "active") {
+      const [attempted] = await this.sql.query(
+        "SELECT id FROM ephor_deployment WHERE service_id=$1 AND status IN ('running','succeeded','failed') LIMIT 1",
+        [row.id],
+      );
+      if (attempted || row.current_deployment || row.runtime)
+        throw new AuthError("SERVICE_DELETE_MACHINE_REVOKED", 409);
+      // Revoked workers cannot claim jobs. Unstarted services need no remote cleanup.
+      return remove();
+    }
+    const result = await machineClaim(this.sql, row.machine_id, remove);
+    if (!result) throw new AuthError("PLEASE_RETRY", 409);
+    return result;
+  }
+  private async finishDeletion(row: ServiceRow) {
+    if (!row.deletion_job) return;
+    // Keep an idempotent worker receipt after the service and its history are gone.
+    await this.sql.query(
+      "INSERT INTO ephor_service_deletion (job_id,service_id,machine_id,created_at) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING",
+      [row.deletion_job, row.id, row.machine_id, Date.now()],
+    );
+    await this.sql.query(
+      "DELETE FROM ephor_service WHERE id=$1 AND deletion_job=$2",
+      [row.id, row.deletion_job],
+    );
+    await new AuthStore(this.sql).audit("service.deleted", row.id);
   }
   async create(body: unknown, source: ServiceSource) {
     const b = object(body),
@@ -302,6 +386,7 @@ export class Services {
         }
         return {
           id: row.id,
+          deletionPending: !!row.deletion_job,
           observedAt: Date.now(),
           machineId: row.machine_id,
           name: row.name,
@@ -546,7 +631,7 @@ export class Services {
   }
   async cancel(id: unknown) {
     const rows = await this.sql.query(
-      "UPDATE ephor_deployment SET status='cancelled',updated_at=$1 WHERE id=$2 AND status='queued' RETURNING service_id",
+      "UPDATE ephor_deployment SET status='cancelled',updated_at=$1 WHERE id=$2 AND status='queued' AND NOT EXISTS (SELECT 1 FROM ephor_service WHERE deletion_job=$2) RETURNING service_id",
       [Date.now(), serviceId(id)],
     );
     if (!rows.length) throw new AuthError("DEPLOYMENT_NOT_QUEUED", 409);
@@ -624,9 +709,33 @@ export class Services {
       "UPDATE ephor_service_worker SET last_seen=$1,version=$3 WHERE machine_id=$2",
       [Date.now(), machineId, String(version)],
     );
+    // Recover deletion if a request ended between recording intent and queuing cleanup,
+    // or between the successful stop receipt and removing the service.
+    const deleting = await this.sql.query<
+      ServiceRow & { deletion_status: string | null }
+    >(
+      "SELECT s.*,d.status AS deletion_status FROM ephor_service s LEFT JOIN ephor_deployment d ON d.id=s.deletion_job WHERE s.machine_id=$1 AND s.deletion_job IS NOT NULL",
+      [machineId],
+    );
+    for (const row of deleting) {
+      if (row.deletion_status === "succeeded") await this.finishDeletion(row);
+      else if (!row.deletion_status) {
+        try {
+          await this.delete(row.id);
+        } catch (error) {
+          if (!(error instanceof AuthError) || error.code !== "PLEASE_RETRY")
+            throw error;
+        }
+      } else if (row.deletion_status === "failed") {
+        await this.sql.query(
+          "UPDATE ephor_service SET deletion_job=NULL WHERE id=$1 AND deletion_job=$2",
+          [row.id, row.deletion_job],
+        );
+      }
+    }
     // Never expire a claimed deployment and race a worker that is still applying it.
     await this.sql.query(
-      "UPDATE ephor_deployment SET status='expired',updated_at=$1 WHERE machine_id=$2 AND status='queued' AND created_at < $3",
+      "UPDATE ephor_deployment SET status='expired',updated_at=$1 WHERE machine_id=$2 AND status='queued' AND created_at < $3 AND NOT EXISTS (SELECT 1 FROM ephor_service WHERE deletion_job=ephor_deployment.id)",
       [Date.now(), machineId, Date.now() - 3600000],
     );
     await machineClaim(this.sql, machineId, async () =>
@@ -640,7 +749,7 @@ export class Services {
       [machineId],
     );
     if (!job || job.protocol > Number(version)) return null;
-    const row = await this.get(job.service_id);
+    const row = await this.get(job.service_id, true);
     return {
       id: job.id,
       serviceId: row.id,
@@ -662,6 +771,13 @@ export class Services {
       "SELECT * FROM ephor_deployment WHERE id=$1 AND machine_id=$2",
       [id, machineId],
     );
+    if (!job) {
+      const [receipt] = await this.sql.query(
+        "SELECT job_id FROM ephor_service_deletion WHERE job_id=$1 AND machine_id=$2",
+        [id, machineId],
+      );
+      if (receipt && b.status === "succeeded") return;
+    }
     if (!job || !["running", String(b.status)].includes(job.status))
       throw new AuthError("DEPLOYMENT_NOT_ACTIVE", 409);
     let digest: string | null = null;
@@ -710,6 +826,15 @@ export class Services {
         `service.deployment_${b.status}`,
         job.service_id,
       );
+    const row = await this.get(job.service_id, true);
+    if (row.deletion_job === id) {
+      if (b.status === "succeeded") await this.finishDeletion(row);
+      else
+        await this.sql.query(
+          "UPDATE ephor_service SET deletion_job=NULL WHERE id=$1 AND deletion_job=$2",
+          [row.id, id],
+        );
+    }
   }
   async runtime(machineId: string, body: unknown) {
     const b = object(body),
@@ -724,7 +849,7 @@ export class Services {
       !/^[a-z0-9-]{0,100}$/.test(b.container)
     )
       throw new AuthError("INVALID_RUNTIME");
-    const row = await this.get(id);
+    const row = await this.get(id, true);
     if (row.machine_id !== machineId)
       throw new AuthError("SERVICE_NOT_FOUND", 404);
     const metrics = readMetrics(b.metrics);

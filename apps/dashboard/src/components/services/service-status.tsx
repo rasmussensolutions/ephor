@@ -13,6 +13,7 @@ export function ServiceStatus({
             "Building",
             "Deploying",
             "Stopping",
+            "Deleting",
             "Backing up",
             "Restoring",
             "Updating status",

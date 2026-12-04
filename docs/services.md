@@ -143,7 +143,7 @@ missing provisioned volumes are never silently recreated. Ordinary stateless app
 keep rolling deployments. Do not enable automatic deployments if you cannot accept
 these maintenance windows or application-owned schema migrations.
 
-**Setup & data** exposes stop/start, cold recovery points and restore. Code-only
+**Settings** exposes cold recovery points and restore. Code-only
 rollback is blocked. A local recovery point can be restored only with its matching
 image, environment and storage layout; after changing these, use a compatible offsite backup to
 restore a separate service. Data restore uses new volumes and keeps the originals.
@@ -285,3 +285,20 @@ For an existing full machine, automatic image collection can reclaim eligible ol
 builds once both components are upgraded. Legacy backups, migration files, foreign
 images, and shared Docker build caches require a separate reviewed cleanup. Do not
 use a global volume prune: unattached Ephor backup volumes contain recovery data.
+
+## Deleting services
+
+Use a service’s actions menu or right-click its row in a service list to edit its
+name, configure it, or delete it. Configuration opens in the same centered dialog
+layout as deployment. Deletion requires confirmation and a fresh passkey.
+
+Services that never reached a deployment worker, including failed builds, are
+removed immediately. Otherwise Ephor queues a stop for all service components,
+shows **Deleting**, and removes the service after the worker confirms success.
+Offline cleanup waits for the machine to reconnect and survives closing the page.
+A running deployment or backup must finish before deletion can begin. If stopping
+fails, the service stays available so deletion can be retried.
+
+Deletion releases domains, removes deployment/build history and project membership,
+and stops scheduled backups. Persistent volumes and backup files are retained.
+Completed offsite backups remain available for restoring into a new service.

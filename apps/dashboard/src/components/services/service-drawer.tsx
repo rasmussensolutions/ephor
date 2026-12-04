@@ -35,6 +35,7 @@ export function ServiceDrawer({
   } | null>(null);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
+  const [showServiceSettings, setShowServiceSettings] = useState(false);
   const [pending, setPending] = useState<VariablePending>({
     dirty: false,
     busy: false,
@@ -83,12 +84,13 @@ export function ServiceDrawer({
       >
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           {initial ? (
-            component ? (
+            component && !showServiceSettings ? (
               <ComponentDetails
                 id={service.id}
                 name={component}
                 initial={initial}
                 onApp={onApp}
+                onServiceSettings={() => setShowServiceSettings(true)}
                 initialSection={
                   initialSection === "Storage" ? "Storage" : undefined
                 }
@@ -98,7 +100,10 @@ export function ServiceDrawer({
                 id={service.id}
                 initial={initial}
                 drawer
-                initialSection={initialSection}
+                onDeleted={onClose}
+                initialSection={
+                  showServiceSettings ? "Settings" : initialSection
+                }
                 onPendingChange={setPending}
               />
             )

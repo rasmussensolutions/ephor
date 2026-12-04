@@ -1,4 +1,5 @@
 import type { MachineList } from "@ephor/api/machines";
+import { isStateful } from "@ephor/api/services";
 
 import { ArrowSquareOutIcon } from "@phosphor-icons/react/dist/csr/ArrowSquareOut";
 import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
@@ -8,13 +9,12 @@ import { DotsThreeVerticalIcon } from "@phosphor-icons/react/dist/csr/DotsThreeV
 import { GlobeIcon } from "@phosphor-icons/react/dist/csr/Globe";
 import { ListBulletsIcon } from "@phosphor-icons/react/dist/csr/ListBullets";
 import { MemoryIcon } from "@phosphor-icons/react/dist/csr/Memory";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { SecurityWorkspace } from "@/components/security/security-workspace";
 import { CatalogDetails } from "@/components/services/catalog-details";
 import { ServiceCharts } from "@/components/services/service-charts";
 import { ServiceDomains } from "@/components/services/service-domains";
-import { ServiceForm } from "@/components/services/service-form";
 import { ServiceIcon } from "@/components/services/service-icon";
 import { ServiceStatus } from "@/components/services/service-status";
 import {
@@ -34,8 +34,6 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
-  Sheet,
-  SheetContent,
   SheetDescription,
   SheetHeader,
   SheetTitle,
@@ -65,6 +63,8 @@ import { ComponentVariables } from "./component-variables";
 import { DeploymentInspector } from "./deployment-inspector";
 import { DisplayNameEditor } from "./display-name-editor";
 import { FirstDeployment } from "./first-deployment";
+import { ServiceActions } from "./service-actions";
+import { ServiceConfigurationDialog } from "./service-configuration-dialog";
 import { ServiceStorageDetails } from "./service-storage-details";
 export function ServiceDetails({
   id,
@@ -73,17 +73,30 @@ export function ServiceDetails({
   onPendingChange,
   initialSection,
   initialNotice,
+  onDeleted,
 }: {
   id: string;
   initial: { data: ServiceList; machines: MachineList };
   drawer?: boolean;
-  initialSection?: "Domains" | "Storage";
+  initialSection?: "Domains" | "Settings" | "Storage";
   initialNotice?: string;
+  onDeleted?: () => void;
   onPendingChange?: (pending: VariablePending) => void;
 }) {
+  const navigate = useNavigate();
+  const deleted =
+    onDeleted ??
+    (() => {
+      void navigate({ to: "/services" });
+    });
   const [firstDeployment] = useState(() => {
     const service = initial.data.services.find((item) => item.id === id);
-    return !drawer && !!service && needsFirstDeployment(service, initial.data);
+    return (
+      !drawer &&
+      !!service &&
+      !service.deletionPending &&
+      needsFirstDeployment(service, initial.data)
+    );
   });
   const [showFirstDeployment, setShowFirstDeployment] = useState(
     firstDeployment && !initialSection,
@@ -96,15 +109,9 @@ export function ServiceDetails({
   } = useServices(initial, id, showFirstDeployment ? 2000 : 10000);
   const service = data.services.find((item) => item.id === id);
   const [tab, setTab] = useState(
-      initialSection
-        ? initialSection === "Storage"
-          ? "Storage"
-          : drawer
-            ? "Settings"
-            : initialSection
-        : drawer
-          ? "Deployments"
-          : "Overview",
+      drawer && initialSection === "Domains"
+        ? "Settings"
+        : (initialSection ?? (drawer ? "Deployments" : "Overview")),
     ),
     [open, setOpen] = useState(false),
     [busy, setBusy] = useState(false),
@@ -260,8 +267,13 @@ export function ServiceDetails({
           Math.max(5, service.requiredWorkerProtocol ?? 5),
     );
   const canStop =
-    !busy && !active && ready(service.machineId) && !!service.currentDeployment;
+    !service.deletionPending &&
+    !busy &&
+    !active &&
+    ready(service.machineId) &&
+    !!service.currentDeployment;
   const canDeploy =
+    !service.deletionPending &&
     !busy &&
     !pending.busy &&
     !pending.dirty &&
@@ -301,6 +313,11 @@ export function ServiceDetails({
         name={selectedComponent}
         initial={{ data, machines: { ...initial.machines, machines } }}
         onApp={() => setSelectedComponent(null)}
+        onServiceSettings={() => {
+          componentTrigger.current = null;
+          setTab("Settings");
+          setSelectedComponent(null);
+        }}
       />
     );
   if (showFirstDeployment)
@@ -313,6 +330,7 @@ export function ServiceDetails({
         canDeploy={canDeploy}
         error={error || refreshError}
         notice={notice}
+        onDeleted={deleted}
         onDeploy={() => void action(service, "deploy")}
         onOpen={(section) => {
           setTab(section);
@@ -324,6 +342,12 @@ export function ServiceDetails({
     <div
       className={drawer ? "flex min-h-0 flex-1 flex-col" : "min-w-0 space-y-7"}
     >
+      {service.deletionPending && (
+        <p role="status" className="text-sm text-muted-foreground">
+          Deleting this service after its containers stop. If the machine is
+          offline, deletion will finish when it reconnects.
+        </p>
+      )}
       {firstDeployment && (
         <Button
           variant="raised"
@@ -371,6 +395,11 @@ export function ServiceDetails({
           )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <ServiceActions
+            service={service}
+            onDeleted={deleted}
+            canOpen={canLeave}
+          />
           {drawer && (
             <Link
               to="/services/$serviceId"
@@ -442,12 +471,7 @@ export function ServiceDetails({
             ...(service.spec.volumes?.length || tab === "Storage"
               ? ["Storage"]
               : []),
-            ...(!drawer &&
-            (service.spec.catalog ||
-              service.spec.volumes?.length ||
-              service.spec.storageVersion)
-              ? ["Setup & data"]
-              : ["Settings"]),
+            "Settings",
           ].map((t) => (
             <button
               key={t}
@@ -456,7 +480,7 @@ export function ServiceDetails({
               onClick={() => setTab(t)}
               className={`shrink-0 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${drawer ? `border-b-2 px-0 pb-4 pt-1 ${tab === t ? "border-foreground font-medium text-foreground" : "border-transparent text-muted-foreground hover:text-foreground"}` : `rounded-md px-3 py-1.5 ${tab === t ? "bg-card" : "text-muted-foreground"}`}`}
             >
-              {drawer && t === "Setup & data" ? "Settings" : t}
+              {t}
             </button>
           ))}
         </nav>
@@ -465,7 +489,7 @@ export function ServiceDetails({
       <div
         className={
           drawer
-            ? "min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-5 py-4 sm:px-10 sm:py-5"
+            ? "min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-5 py-4 [scrollbar-gutter:stable] sm:px-10 sm:py-5"
             : "space-y-7"
         }
       >
@@ -589,6 +613,27 @@ export function ServiceDetails({
               .
             </span>
           </div>
+        )}
+        {tab === "Settings" && (
+          <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card p-5">
+            <div>
+              <h2 className="font-medium">Configuration</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                {service.spec.catalog
+                  ? "The catalog template manages the app’s image, ports, and health checks."
+                  : `${service.spec.memoryMb} MiB memory limit · ${service.spec.cpus} CPU limit · Health check ${service.spec.healthPath}`}
+              </p>
+            </div>
+            {
+              <Button
+                variant="outline"
+                disabled={service.deletionPending}
+                onClick={() => setOpen(true)}
+              >
+                Edit configuration
+              </Button>
+            }
+          </section>
         )}
         {hasDomains && (
           <ServiceDomains
@@ -1024,30 +1069,25 @@ export function ServiceDetails({
             </pre>
           </section>
         )}
-        {tab === (drawer ? "Settings" : "Setup & data") &&
-          (service.spec.catalog ||
-            service.spec.volumes?.length ||
-            service.spec.storageVersion) && (
-            <CatalogDetails
-              key={service.id}
-              service={service}
-              onOpenDomains={() => setTab(domainsTab)}
-              recoveryRequired={status === "Recovery required"}
-              busy={busy || !!active || !ready(service.machineId)}
-              run={run}
-              onAction={async (action, backupId) =>
-                run(async () => {
-                  await api(`/services/${service.id}/action`, {
-                    action,
-                    backupId,
-                  });
-                  setNotice(
-                    "Operation queued. Follow progress in Deployments.",
-                  );
-                })
-              }
-            />
-          )}
+        {tab === "Settings" && isStateful(service.spec) && (
+          <CatalogDetails
+            key={service.id}
+            service={service}
+            onOpenDomains={() => setTab(domainsTab)}
+            recoveryRequired={status === "Recovery required"}
+            busy={busy || !!active || !ready(service.machineId)}
+            run={run}
+            onAction={async (action, backupId) =>
+              run(async () => {
+                await api(`/services/${service.id}/action`, {
+                  action,
+                  backupId,
+                });
+                setNotice("Operation queued. Follow progress in Deployments.");
+              })
+            }
+          />
+        )}
         {primary ? (
           tab === "Variables" && (
             <ComponentVariables id={id} name={primary.name} />
@@ -1061,47 +1101,13 @@ export function ServiceDetails({
             />
           </div>
         )}
-        {tab === "Settings" && !service.spec.catalog && (
-          <section
-            className={
-              drawer ? "space-y-6" : "space-y-6 rounded-xl border bg-card p-5"
-            }
-          >
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <h2 className="font-medium">Configuration</h2>
-                <p className="mt-1 text-sm text-muted-foreground">
-                  {service.spec.memoryMb} MiB memory limit · {service.spec.cpus}{" "}
-                  CPU limit · Health check {service.spec.healthPath}
-                </p>
-              </div>
-              <Button variant="outline" onClick={() => setOpen(true)}>
-                Edit configuration
-              </Button>
-            </div>
-          </section>
-        )}
       </div>
-      <Sheet open={open} onOpenChange={setOpen}>
-        <SheetContent className="overflow-y-auto overscroll-none sm:max-w-xl">
-          <SheetHeader>
-            <SheetTitle>Configure {service.name}</SheetTitle>
-            <SheetDescription>
-              Changes apply to the next deployment.
-            </SheetDescription>
-          </SheetHeader>
-          <ServiceForm
-            key={String(open)}
-            service={service}
-            machines={machines}
-            onSaved={async (_id, message) => {
-              setNotice(message);
-              setOpen(false);
-              await refresh();
-            }}
-          />
-        </SheetContent>
-      </Sheet>
+      {open && (
+        <ServiceConfigurationDialog
+          service={service}
+          onClose={() => setOpen(false)}
+        />
+      )}
     </div>
   );
 }

@@ -8,6 +8,7 @@ import type {
 } from "@ephor/api/services";
 export interface Service {
   observedAt?: number;
+  deletionPending?: boolean;
   id: string;
   machineId: string;
   name: string;
@@ -72,6 +73,7 @@ export function uptime(seconds: number) {
   return `${Math.floor(seconds / 86400)}d ${Math.floor((seconds % 86400) / 3600)}h`;
 }
 export function serviceStatus(s: Service, data: ServiceList) {
+  if (s.deletionPending) return "Deleting";
   const observedAt = s.observedAt ?? Date.now();
   const job = data.deployments.find(
     (d) => d.service_id === s.id && ["queued", "running"].includes(d.status),

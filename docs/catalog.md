@@ -63,7 +63,7 @@ app operations, accessed from the primary card. “Stop app” and “Start / re
 app” affect every component, with the scope stated in the main drawer. Dependency
 drawers have no domain or independent lifecycle controls. Their persistent mount
 paths identify storage included in the app backup. Shared app credentials remain
-available under “Setup & data → App access & shared secrets”.
+available under “Settings → App access & shared secrets”.
 
 Apply migrations `0013_component_metrics.sql`, `0014_service_presentation.sql`,
 `0015_service_map_positions.sql`, and `0016_map_position_revisions.sql`
@@ -87,7 +87,7 @@ required for this telemetry change.
    and give it a name. Web apps require a domain; apex domains and subdomains work.
 3. Point DNS at the machine and allow inbound TCP 80/443. Ephor manages HTTPS.
 4. Deploy and confirm your passkey. The service page shows progress and container
-   health. **Setup & data → Reveal credentials** requires another fresh passkey.
+   health. **Settings → Reveal credentials** requires another fresh passkey.
 5. Web apps start behind a generated HTTP Basic access password at the proxy.
    Username is `admin`; use `ACCESS_PASSWORD` from the credential view. Complete
    the application's own setup. For Umami, replace its initial `admin` / `umami`
@@ -114,7 +114,7 @@ in the catalog, with versioned recipes retained internally for compatibility.
 PostgreSQL 18 requires deployment worker protocol 8 and stores its data under
 `/var/lib/postgresql/18/docker` in a volume mounted at `/var/lib/postgresql`.
 
-For PostgreSQL 18, **Setup & data → PostgreSQL extensions** enables `vector`,
+For PostgreSQL 18, **Settings → PostgreSQL extensions** enables `vector`,
 `pg_trgm`, `unaccent`, `uuid-ossp`, `hstore`, `btree_gin`, `btree_gist`, `citext`,
 `pgcrypto`, `fuzzystrmatch`, and `tablefunc`. Applying selections takes a recovery
 point and restarts the database, then runs `CREATE EXTENSION IF NOT EXISTS` for
@@ -134,7 +134,7 @@ is no public database endpoint. Connect an app with `QDRANT_URL`,
 and requires a fresh passkey to reveal. Send it as the Qdrant `api-key` header
 or the corresponding client SDK option.
 
-Standalone PostgreSQL, Redis and Qdrant offer **Setup & data → Database resources**.
+Standalone PostgreSQL, Redis and Qdrant offer **Settings → Database resources**.
 Save memory and CPU limits, then explicitly restart to apply them. The restart
 takes a cold recovery point and interrupts connections; saving alone changes no
 running container. Redis also requires a data-memory limit no greater than 75%

@@ -1,4 +1,5 @@
 import { createRouter } from "@tanstack/react-router";
+import { RouteSplash } from "@/components/route-splash";
 import { routeTree } from "./routeTree.gen";
 
 export function getRouter() {
@@ -12,17 +13,7 @@ export function getRouter() {
     defaultPreloadStaleTime: 15_000,
     defaultPendingMs: 0,
     defaultPendingMinMs: 0,
-    defaultPendingComponent: () => (
-      <div
-        role="status"
-        aria-label="Loading page"
-        className="space-y-5 animate-pulse"
-      >
-        <div className="h-8 w-48 rounded bg-muted" />
-        <div className="h-48 rounded-xl bg-muted" />
-        <span className="sr-only">Loading…</span>
-      </div>
-    ),
+    defaultPendingComponent: RouteSplash,
   });
 }
 

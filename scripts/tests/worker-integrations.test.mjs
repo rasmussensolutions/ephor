@@ -2,11 +2,16 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { generateKeyPairSync, verify } from "node:crypto";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
+
+const { unstable_splitSqlQuery: splitSqlQuery } = createRequire(
+  new URL("../../apps/worker/package.json", import.meta.url),
+)("wrangler");
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 test("integrations use native Workers fetch and D1 without following credential-bearing redirects", {
@@ -142,10 +147,9 @@ test("integrations use native Workers fetch and D1 without following credential-
     for (const file of (await readdir(migrations))
       .filter((file) => file.endsWith(".sql"))
       .sort()) {
-      for (const sql of (await readFile(join(migrations, file), "utf8"))
-        .split(";")
-        .map((value) => value.trim())
-        .filter(Boolean))
+      for (const sql of splitSqlQuery(
+        await readFile(join(migrations, file), "utf8"),
+      ))
         await db.prepare(sql).run();
     }
     const invoke = async (path) => {
@@ -176,6 +180,11 @@ test("integrations use native Workers fetch and D1 without following credential-
     assert.equal((await invoke("legacy")).repositoryId, "1");
     assert.equal((await invoke("releases")).ok, true);
     assert.equal((await invoke("cimd")).name, "ChatGPT");
+    assert.deepEqual(await invoke("service-deletion"), {
+      deletedEmpty: true,
+      stopAction: "stop",
+      remaining: 0,
+    });
     const before = calls.length;
     const redirect = await runtime.dispatchFetch("https://fixture/redirect");
     assert.equal(redirect.status, 500);
@@ -256,10 +265,9 @@ test("released Worker enables machine enrollment updates without release variabl
     for (const file of (await readdir(migrations))
       .filter((file) => file.endsWith(".sql"))
       .sort()) {
-      for (const sql of (await readFile(join(migrations, file), "utf8"))
-        .split(";")
-        .map((value) => value.trim())
-        .filter(Boolean))
+      for (const sql of splitSqlQuery(
+        await readFile(join(migrations, file), "utf8"),
+      ))
         await db.prepare(sql).run();
     }
     const response = await runtime.dispatchFetch(

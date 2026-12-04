@@ -204,7 +204,8 @@ export function ServiceForm({
   });
   const update = (key: string, value: string | number | boolean) =>
     setDraft((d) => ({ ...d, [key]: value }));
-  const hasNextStep = step === 0 || (service !== null && step === 1);
+  const hasNextStep =
+    step === 0 || (service !== null && step === 1 && !fixedSource);
   function goToStep(nextStep: number) {
     setError("");
     setStep(nextStep);
@@ -362,7 +363,13 @@ export function ServiceForm({
       onSubmit={submit}
       className={className}
       aria-busy={busy}
-      aria-label={fixedSource ? "Service deployment" : undefined}
+      aria-label={
+        service
+          ? "Service configuration"
+          : fixedSource
+            ? "Service deployment"
+            : undefined
+      }
       tabIndex={fixedSource ? -1 : undefined}
     >
       <div
@@ -960,7 +967,7 @@ export function ServiceForm({
             </p>
           )}
           <div className="flex items-center justify-between gap-3">
-            {step > 0 ? (
+            {step > 0 && (!service || draft.type === "github" || step === 2) ? (
               <Button
                 type="button"
                 variant="subtle-outline"
@@ -974,7 +981,7 @@ export function ServiceForm({
                   goToStep(step - 1);
                 }}
               >
-                Back
+                {service && step === 1 ? "Change repository" : "Back"}
               </Button>
             ) : (
               <span />

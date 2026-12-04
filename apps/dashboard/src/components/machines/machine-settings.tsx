@@ -1,10 +1,23 @@
 import type { Machine } from "@ephor/api/machines";
 import { PROVIDER_SUGGESTIONS } from "@ephor/api/providers";
-import { useEffect, useState } from "react";
+import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
+import { SlidersHorizontalIcon } from "@phosphor-icons/react/dist/csr/SlidersHorizontal";
+import { useState } from "react";
+import { ProviderLabel } from "@/components/provider-label";
+import { SettingsRow } from "@/components/settings-layout";
 import { Autocomplete } from "@/components/ui/autocomplete";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogBody,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
+import { LayeredCard } from "@/components/ui/layered-card";
 import { Select } from "@/components/ui/select";
-import { bytes } from "@/lib/services";
 export function MachineSettings({
   machine,
   busy,
@@ -15,19 +28,82 @@ export function MachineSettings({
   saveProvider: (provider: string | null) => Promise<void>;
 }) {
   const metrics = machine.telemetry;
+  const provider = machine.providerOverride ?? metrics?.hosting?.provider;
   return (
-    <div className="space-y-4">
-      <p className="text-xs text-muted-foreground">
-        {metrics
-          ? `${metrics.hostname} · ${metrics.os} · ${metrics.arch} · ${metrics.cpuCount} cores · ${bytes(metrics.memoryTotal)} RAM`
-          : "No metrics received."}
-      </p>
-      <ProviderSettings
-        machine={machine}
-        save={saveProvider}
-        disabled={busy || machine.status === "revoked"}
+    <LayeredCard
+      title={
+        <>
+          <SlidersHorizontalIcon
+            aria-hidden="true"
+            className="size-4 shrink-0"
+          />
+          Machine settings
+        </>
+      }
+      bodyClassName="@container divide-y px-4"
+    >
+      <SettingsRow
+        title="Hosting provider"
+        description={
+          provider ? (
+            <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <ProviderLabel name={provider} />
+              <span>
+                {machine.providerOverride
+                  ? "Manual override"
+                  : "Detected automatically"}
+              </span>
+            </span>
+          ) : (
+            "No provider detected"
+          )
+        }
+        control={
+          <ProviderSettings
+            machine={machine}
+            save={saveProvider}
+            disabled={busy || machine.status === "revoked"}
+          />
+        }
       />
-    </div>
+      <details className="group">
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-3 rounded-sm py-3.5 text-sm font-medium focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
+          Machine details
+          <CaretDownIcon
+            aria-hidden="true"
+            className="size-4 text-muted-foreground group-open:rotate-180"
+          />
+        </summary>
+        <dl className="grid gap-5 border-t py-4 text-sm sm:grid-cols-2 lg:grid-cols-3">
+          {[
+            ["Hostname", metrics?.hostname ?? "Not reported"],
+            [
+              "Region / zone",
+              [metrics?.hosting?.region, metrics?.hosting?.zone]
+                .filter(Boolean)
+                .join(" / ") || "Not reported",
+            ],
+            ["Daemon", metrics?.agentVersion ?? "Not reported"],
+            [
+              "Operating system",
+              metrics ? `${metrics.os} · ${metrics.arch}` : "Not reported",
+            ],
+            ["Added", new Date(machine.createdAt).toLocaleString()],
+            [
+              "Last report",
+              machine.lastSeen
+                ? new Date(machine.lastSeen).toLocaleString()
+                : "Never",
+            ],
+          ].map(([label, value]) => (
+            <div key={label} className="min-w-0">
+              <dt className="text-xs text-muted-foreground">{label}</dt>
+              <dd className="mt-1 wrap-anywhere">{value}</dd>
+            </div>
+          ))}
+        </dl>
+      </details>
+    </LayeredCard>
   );
 }
 
@@ -40,103 +116,128 @@ function ProviderSettings({
   save: (provider: string | null) => Promise<void>;
   disabled: boolean;
 }) {
+  const [open, setOpen] = useState(false);
   const [manual, setManual] = useState(machine.providerOverride !== null);
   const [value, setValue] = useState(machine.providerOverride ?? "");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  const [saved, setSaved] = useState(false);
-  useEffect(() => {
-    setManual(machine.providerOverride !== null);
-    setValue(machine.providerOverride ?? "");
-  }, [machine.providerOverride]);
   const hosting = machine.telemetry?.hosting;
-  const id = `provider-${machine.id}`;
-  const changed = (manual ? value.trim() : null) !== machine.providerOverride;
+  const nextProvider = manual ? value.trim() : null;
+  const canSave =
+    !disabled &&
+    !saving &&
+    nextProvider !== "" &&
+    nextProvider !== machine.providerOverride;
   return (
-    <form
-      className="max-w-lg space-y-2 border-b pb-4"
-      onSubmit={async (event) => {
-        event.preventDefault();
-        setSaving(true);
-        setError("");
-        setSaved(false);
-        try {
-          await save(manual ? value.trim() : null);
-          setSaved(true);
-        } catch (error) {
-          setError(
-            error instanceof Error ? error.message : "Could not save provider.",
-          );
-        } finally {
-          setSaving(false);
+    <Dialog
+      open={open}
+      onOpenChange={(next, details) => {
+        if (saving) {
+          details.cancel();
+          return;
         }
+        if (next) {
+          setManual(machine.providerOverride !== null);
+          setValue(machine.providerOverride ?? "");
+          setError("");
+        }
+        setOpen(next);
       }}
     >
-      <label htmlFor={id} className="text-xs font-medium">
-        Provider
-      </label>
-      <div className="flex flex-wrap items-center gap-2">
-        <Select
-          id={id}
-          value={manual ? "manual" : "automatic"}
-          disabled={disabled || saving}
-          onValueChange={(next) => {
-            setManual(next === "manual");
-            setSaved(false);
-          }}
-          className="h-8"
-          options={[
-            {
-              value: "automatic",
-              label: hosting ? `Automatic · ${hosting.provider}` : "Automatic",
-            },
-            { value: "manual", label: "Set manually" },
-          ]}
-        />
-        {manual && (
-          <Autocomplete
-            className="h-8 w-44 text-xs"
-            aria-label="Provider name"
-            value={value}
-            disabled={disabled || saving}
-            required
-            maxLength={60}
-            placeholder="e.g. netcup"
-            items={PROVIDER_SUGGESTIONS}
-            onValueChange={(next) => {
-              setValue(next);
-              setSaved(false);
+      <DialogTrigger
+        render={<Button variant="raised" size="action" disabled={disabled} />}
+      >
+        Edit provider
+      </DialogTrigger>
+      <DialogContent className="sm:max-w-md" showCloseButton={!saving}>
+        <DialogHeader>
+          <DialogTitle>Hosting provider</DialogTitle>
+          <DialogDescription>
+            Choose how Ephor identifies this machine’s provider.
+          </DialogDescription>
+        </DialogHeader>
+        <DialogBody>
+          <form
+            className="space-y-4"
+            onSubmit={async (event) => {
+              event.preventDefault();
+              if (!canSave) return;
+              setSaving(true);
+              setError("");
+              try {
+                await save(nextProvider);
+                setOpen(false);
+              } catch (error) {
+                setError(
+                  error instanceof Error
+                    ? error.message
+                    : "Could not save provider.",
+                );
+              } finally {
+                setSaving(false);
+              }
             }}
-          />
-        )}
-        <Button
-          type="submit"
-          size="xs"
-          variant="outline"
-          disabled={disabled || saving || !changed || (manual && !value.trim())}
-        >
-          {saving ? "Saving…" : "Save"}
-        </Button>
-      </div>
-      <p className="text-xs text-muted-foreground">
-        {hosting
-          ? `Detected: ${hosting.provider}${[hosting.region, hosting.zone].filter(Boolean).length ? ` · ${[hosting.region, hosting.zone].filter(Boolean).join(" · ")}` : ""}.`
-          : !machine.telemetry
-            ? "Detection is available after the machine reports its first metrics."
-            : machine.telemetry.hosting === undefined
-              ? "Automatic detection requires daemon 0.1.2 or later. You can set a provider manually."
-              : "No provider detected. You can set one manually."}
-      </p>
-      {error && (
-        <p role="alert" className="text-xs text-destructive">
-          {error}
-        </p>
-      )}
-      {saved && (
-        <p role="status" className="text-xs text-muted-foreground">
-          Provider saved.
-        </p>
-      )}
-    </form>
+          >
+            <Select
+              aria-label="Provider mode"
+              className="w-full"
+              value={manual ? "manual" : "automatic"}
+              disabled={disabled || saving}
+              onValueChange={(next) => setManual(next === "manual")}
+              options={[
+                { value: "automatic", label: "Detect automatically" },
+                { value: "manual", label: "Set manually" },
+              ]}
+            />
+            {manual ? (
+              <Autocomplete
+                aria-label="Provider name"
+                value={value}
+                disabled={disabled || saving}
+                required
+                maxLength={60}
+                placeholder="e.g. netcup"
+                items={PROVIDER_SUGGESTIONS}
+                onValueChange={setValue}
+              />
+            ) : (
+              <p className="text-sm text-muted-foreground">
+                {hosting
+                  ? `Detected provider: ${hosting.provider}`
+                  : !machine.telemetry
+                    ? "Detection starts after the first machine report."
+                    : machine.telemetry.hosting === undefined
+                      ? "Automatic detection requires daemon 0.1.2 or later."
+                      : "No provider detected."}
+              </p>
+            )}
+            {error && (
+              <p role="alert" className="text-sm text-destructive">
+                {error}
+              </p>
+            )}
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="raised"
+                size="action"
+                disabled={saving}
+                onClick={() => setOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                variant="gradient"
+                size="action"
+                disabled={!canSave}
+              >
+                {saving ? "Saving…" : "Save provider"}
+              </Button>
+            </div>
+          </form>
+        </DialogBody>
+      </DialogContent>
+    </Dialog>
   );
 }

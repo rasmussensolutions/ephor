@@ -195,6 +195,7 @@ export function describeActivity(path: string, body: Body): Description {
     let action = (
       {
         configure: "Configure service",
+        delete: "Delete service",
         presentation: "Update service appearance",
         variables: "Update service variables",
         "variables/reveal": "Reveal service variable",

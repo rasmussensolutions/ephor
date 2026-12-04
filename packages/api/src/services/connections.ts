@@ -99,7 +99,7 @@ export class ServiceConnections {
 
   async suggestions(row: Pick<ServiceRow, "id" | "machine_id">) {
     const rows = await this.sql.query<ServiceRow>(
-      "SELECT * FROM ephor_service WHERE machine_id=$1 AND id<>$2 ORDER BY name,id",
+      "SELECT * FROM ephor_service WHERE machine_id=$1 AND id<>$2 AND deletion_job IS NULL ORDER BY name,id",
       [row.machine_id, row.id],
     );
     const suggestions = [];
@@ -142,7 +142,7 @@ export class ServiceConnections {
       let source = sources.get(ref.serviceId);
       if (!source) {
         const [sourceRow] = await this.sql.query<ServiceRow>(
-          "SELECT * FROM ephor_service WHERE id=$1 AND machine_id=$2",
+          "SELECT * FROM ephor_service WHERE id=$1 AND machine_id=$2 AND deletion_job IS NULL",
           [ref.serviceId, row.machine_id],
         );
         if (!sourceRow)

@@ -18,6 +18,7 @@ import {
   useDeploymentDialog,
 } from "@/components/services/deployment-provider";
 import { Button } from "@/components/ui/button";
+import { LayeredCard } from "@/components/ui/layered-card";
 import { Usage } from "@/components/usage-meter";
 import { useApiQuery } from "@/hooks/use-api-query";
 import { api, reauthenticate } from "@/lib/auth";
@@ -280,60 +281,29 @@ function MachinePage({ initial }: { initial: MachineDetail }) {
                 ],
               ] as const
             ).map(([label, Icon, value, detail]) => (
-              <div
+              <LayeredCard
                 key={label}
-                className="flex min-w-0 flex-col overflow-hidden rounded-lg bg-transparent ring-1 ring-border"
+                title={
+                  <>
+                    <Icon aria-hidden="true" className="size-4 shrink-0" />
+                    {label}
+                  </>
+                }
+                bodyClassName="gap-3 p-4"
               >
-                <h2 className="flex items-center gap-2 px-4 py-2 text-sm font-medium text-muted-foreground">
-                  <Icon aria-hidden="true" className="size-4 shrink-0" />
-                  {label}
-                </h2>
-                <div className="relative flex flex-1 flex-col gap-3 rounded-lg bg-card p-4 ring-1 ring-border">
-                  <p className="text-3xl font-medium tracking-tight tabular-nums">
-                    {value}
-                  </p>
-                  <p
-                    className="truncate text-xs text-muted-foreground"
-                    title={detail}
-                  >
-                    {detail}
-                  </p>
-                </div>
-              </div>
+                <p className="text-3xl font-medium tracking-tight tabular-nums">
+                  {value}
+                </p>
+                <p
+                  className="truncate text-xs text-muted-foreground"
+                  title={detail}
+                >
+                  {detail}
+                </p>
+              </LayeredCard>
             ))}
           </div>
           <MachineCharts id={id} />
-          <section className="space-y-4 rounded-xl border bg-card p-5">
-            <h2 className="font-medium">Machine information</h2>
-            <dl className="grid gap-5 text-sm sm:grid-cols-2 xl:grid-cols-3">
-              {[
-                ["Hostname", metrics?.hostname ?? "Not reported"],
-                [
-                  "Region / zone",
-                  [metrics?.hosting?.region, metrics?.hosting?.zone]
-                    .filter(Boolean)
-                    .join(" / ") || "Not reported",
-                ],
-                ["Daemon", metrics?.agentVersion ?? "Not reported"],
-                ["Added", new Date(machine.createdAt).toLocaleString()],
-                [
-                  "Last report",
-                  machine.lastSeen
-                    ? new Date(machine.lastSeen).toLocaleString()
-                    : "Never",
-                ],
-                [
-                  "Interface addresses",
-                  metrics?.ipAddresses?.join(", ") || "Not reported",
-                ],
-              ].map(([label, value]) => (
-                <div key={label} className="min-w-0">
-                  <dt className="text-xs text-muted-foreground">{label}</dt>
-                  <dd className="mt-1 break-words">{value}</dd>
-                </div>
-              ))}
-            </dl>
-          </section>
         </div>
       )}
       {(tab === "Services" || tab === "Canvas") && (
@@ -403,17 +373,14 @@ function MachinePage({ initial }: { initial: MachineDetail }) {
         />
       )}
       {tab === "Settings" && (
-        <section className="space-y-5 rounded-xl border bg-card p-5">
-          <h2 className="font-medium">Provider</h2>
-          <MachineSettings
-            machine={machine}
-            busy={busy}
-            saveProvider={async (provider) => {
-              await api("/machines/provider", { id, provider });
-              await refresh();
-            }}
-          />
-        </section>
+        <MachineSettings
+          machine={machine}
+          busy={busy}
+          saveProvider={async (provider) => {
+            await api("/machines/provider", { id, provider });
+            await refresh();
+          }}
+        />
       )}
     </div>
   );

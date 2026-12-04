@@ -14,6 +14,7 @@ import { firstDeploymentProgress } from "@/lib/first-deployment";
 import { formatLogLines, type LogTone } from "@/lib/log-format";
 import { primaryComponent } from "@/lib/service-map";
 import { type Service, type ServiceList, uptime } from "@/lib/services";
+import { ServiceActions } from "./service-actions";
 
 export function FirstDeployment({
   service,
@@ -25,6 +26,7 @@ export function FirstDeployment({
   notice,
   onDeploy,
   onOpen,
+  onDeleted,
 }: {
   service: Service;
   data: ServiceList;
@@ -34,9 +36,8 @@ export function FirstDeployment({
   error: string;
   notice: string;
   onDeploy: () => void;
-  onOpen: (
-    section: "Overview" | "Settings" | "Setup & data" | "Domains",
-  ) => void;
+  onDeleted?: () => void;
+  onOpen: (section: "Overview" | "Settings") => void;
 }) {
   const progress = firstDeploymentProgress(service, data);
   const [now, setNow] = useState(Date.now);
@@ -61,7 +62,6 @@ export function FirstDeployment({
         .map((component) => `── ${component.name} ──\n${component.logs}`)
         .join("\n\n")
     : (service.runtime?.logs ?? "");
-  const configuration = service.spec.catalog ? "Setup & data" : "Settings";
   const steps = [
     "Preparing",
     service.source.type === "github" ? "Building" : "Build skipped",
@@ -75,9 +75,10 @@ export function FirstDeployment({
     : null;
   return (
     <div className="min-w-0 space-y-8">
-      <div className="flex justify-end">
-        <Button variant="ghost" onClick={() => onOpen(configuration)}>
-          Configuration
+      <div className="flex items-center justify-end gap-2">
+        <ServiceActions service={service} onDeleted={onDeleted} />
+        <Button variant="ghost" onClick={() => onOpen("Settings")}>
+          Settings
         </Button>
       </div>
       <header className="space-y-5">
@@ -258,7 +259,7 @@ export function FirstDeployment({
                   variant={service.domain ? "raised" : "gradient"}
                   size="action"
                   onClick={() =>
-                    onOpen(service.spec.catalog ? "Setup & data" : "Overview")
+                    onOpen(service.spec.catalog ? "Settings" : "Overview")
                   }
                 >
                   Open service

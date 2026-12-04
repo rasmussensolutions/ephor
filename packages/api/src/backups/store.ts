@@ -289,7 +289,7 @@ export class Backups {
   }
   async tick(machine: string) {
     const plans = await this.sql.query<Plan>(
-      "SELECT p.* FROM ephor_backup_plan p JOIN ephor_service s ON s.id=p.service_id WHERE s.machine_id=$1 AND p.next_run>0 AND p.next_run<=$2 ORDER BY p.next_run LIMIT 50",
+      "SELECT p.* FROM ephor_backup_plan p JOIN ephor_service s ON s.id=p.service_id WHERE s.machine_id=$1 AND s.deletion_job IS NULL AND p.next_run>0 AND p.next_run<=$2 ORDER BY p.next_run LIMIT 50",
       [machine, Date.now()],
     );
     for (const p of plans) {
@@ -356,10 +356,14 @@ export class Backups {
       config.catalog = { ...original.job.spec.catalog, protected: recipe.web };
     // Restored custom applications are private and detached from production dependencies.
     delete config.connections;
-    const sourceService = await this.services.get(original.job.serviceId);
     const created = await this.services.create(
       { machineId: machine, name: b.name, domain: b.domain, spec: config },
-      config.catalog ? JSON.parse(sourceService.source) : { type: "image" },
+      config.catalog
+        ? {
+            type: "catalog",
+            template: config.catalog.template,
+          }
+        : { type: "image" },
     );
     const jid = crypto.randomUUID();
     try {

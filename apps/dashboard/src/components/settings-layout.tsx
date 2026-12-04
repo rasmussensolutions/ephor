@@ -1,3 +1,4 @@
+import { cn } from "cn";
 import { type ReactNode, useId } from "react";
 
 export function SettingsPage({
@@ -56,15 +57,24 @@ export function SettingsRow({
   description,
   control,
   children,
+  compact = false,
 }: {
   title: ReactNode;
   description?: ReactNode;
   control?: ReactNode;
   children?: ReactNode;
+  compact?: boolean;
 }) {
   return (
     <div className="py-3.5">
-      <div className="flex flex-col gap-2.5 @lg:flex-row @lg:items-center @lg:justify-between @lg:gap-5">
+      <div
+        className={cn(
+          "flex flex-col gap-2.5",
+          compact
+            ? "@sm:flex-row @sm:items-center @sm:justify-between @sm:gap-4"
+            : "@lg:flex-row @lg:items-center @lg:justify-between @lg:gap-5",
+        )}
+      >
         <div className="min-w-0 space-y-0.5 [overflow-wrap:anywhere]">
           <div className="text-sm font-medium">{title}</div>
           {description && (
@@ -73,7 +83,13 @@ export function SettingsRow({
             </div>
           )}
         </div>
-        {control && <div className="min-w-0 @lg:shrink-0">{control}</div>}
+        {control && (
+          <div
+            className={cn("min-w-0", compact ? "@sm:shrink-0" : "@lg:shrink-0")}
+          >
+            {control}
+          </div>
+        )}
       </div>
       {children && <div className="mt-3 min-w-0">{children}</div>}
     </div>
