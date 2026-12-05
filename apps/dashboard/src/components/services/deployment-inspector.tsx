@@ -1,7 +1,12 @@
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { errorMessage } from "@/lib/auth";
-import { code, type Service, type ServiceList } from "@/lib/services";
+import {
+  buildResourceDetail,
+  code,
+  type Service,
+  type ServiceList,
+} from "@/lib/services";
 import { BuildDiagnose } from "./build-diagnosis";
 
 export function DeploymentInspector({
@@ -29,8 +34,8 @@ export function DeploymentInspector({
       </Button>
       <div>
         <h2 className="font-medium">
-          {deployment?.source_ref
-            ? `Commit ${deployment.source_ref.slice(0, 8)}`
+          {(deployment?.source_ref ?? build?.source_ref)
+            ? `Commit ${(deployment?.source_ref ?? build?.source_ref)?.slice(0, 8)}`
             : service.name}
         </h2>
         <p className="mt-1 text-xs text-muted-foreground">
@@ -55,6 +60,17 @@ export function DeploymentInspector({
       </nav>
       {tab === "Build logs" ? (
         <div className="space-y-3">
+          {build?.resources && (
+            <p className="text-sm text-muted-foreground">
+              {buildResourceDetail(build.resources)}
+            </p>
+          )}
+          {build?.phase === "waiting" && build.status === "queued" && (
+            <p role="status" className="text-sm">
+              Waiting for resources. Ephor retries automatically while other
+              work continues.
+            </p>
+          )}
           {build?.error && (
             <p role="alert" className="text-sm text-destructive">
               {errorMessage(build.error)}

@@ -16,17 +16,30 @@ struct Build {
     context: String,
     dockerfile: String,
     build_type: String,
+    #[serde(default)]
     build_memory_mb: u32,
+    #[serde(default)]
+    attempt: u32,
+    #[serde(default = "minimum_memory")]
+    required_memory_mb: u64,
+    #[serde(default)]
     build_cpus: f64,
     image: String,
     registry: Option<Registry>,
     variables: BTreeMap<String, String>,
+}
+fn minimum_memory() -> u64 {
+    512
 }
 #[derive(Serialize, Deserialize)]
 struct Pending {
     id: String,
     digest: Option<String>,
     error: Option<String>,
+    #[serde(default)]
+    attempt: u32,
+    #[serde(default)]
+    resources: Option<build_resources::Resources>,
 }
 fn safe_path(s: &str) -> bool {
     !s.is_empty()
@@ -64,9 +77,7 @@ fn validate_build(b: &Build) -> Result<()> {
         "Invalid build instructions"
     );
     ensure!(
-        (512..=32768).contains(&b.build_memory_mb)
-            && b.build_cpus.is_finite()
-            && (0.25..=16.0).contains(&b.build_cpus),
+        (512..=65536).contains(&b.required_memory_mb),
         "Invalid build limits"
     );
     ensure!(
@@ -92,6 +103,7 @@ struct Progress<'a> {
     phase: &'static str,
     logs: Arc<Mutex<String>>,
     last: Instant,
+    monitor: build_resources::Monitor,
 }
 impl Progress<'_> {
     fn send(&mut self) -> Result<()> {
@@ -128,7 +140,7 @@ impl Progress<'_> {
             self.client,
             self.settings,
             "build-progress",
-            json!({"id":self.job.id,"phase":self.phase,"logs":logs}),
+            json!({"id":self.job.id,"attempt":self.job.attempt,"phase":self.phase,"logs":logs,"resources":self.monitor.resources}),
         )?;
         ensure!(value["active"] == true, "Build cancelled");
         self.last = Instant::now();
@@ -170,8 +182,14 @@ impl Progress<'_> {
             }));
         }
         let started = Instant::now();
+        let mut sampled = Instant::now();
         let result = (|| -> Result<()> {
             loop {
+                if sampled.elapsed() >= Duration::from_secs(1) {
+                    self.monitor.sample();
+                    sampled = Instant::now();
+                    ensure!(!self.monitor.oom, "BUILD_OUT_OF_MEMORY");
+                }
                 if let Some(status) = child.try_wait()? {
                     ensure!(status.success(), "Build command failed");
                     break;
@@ -182,10 +200,29 @@ impl Progress<'_> {
                 );
                 if self.last.elapsed() > Duration::from_secs(10) {
                     self.send()?;
-                    ensure!(
-                        storage::require_capacity(0).is_ok(),
-                        "INSUFFICIENT_CAPACITY"
-                    );
+                    // A production workload can grow after admission. Yield the
+                    // build if it consumes the reserve instead of risking the host.
+                    let mut system = sysinfo::System::new();
+                    system.refresh_memory();
+                    if self.monitor.resources.reserve_memory_mb > 0
+                        && system.available_memory() / (1024 * 1024)
+                            < self.monitor.resources.reserve_memory_mb / 2
+                    {
+                        self.monitor.resources.reason = Some("memory".into());
+                        self.monitor.resources.available_memory_mb =
+                            system.available_memory() / (1024 * 1024);
+                        anyhow::bail!("BUILD_CAPACITY_WAIT");
+                    }
+                    match storage::capacity(0) {
+                        Ok(None) => (),
+                        Ok(Some((required, available))) => {
+                            self.monitor.resources.reason = Some("disk".into());
+                            self.monitor.resources.disk_required_bytes = required;
+                            self.monitor.resources.disk_available_bytes = available;
+                            anyhow::bail!("BUILD_DISK_EXHAUSTED");
+                        }
+                        Err(_) => anyhow::bail!("BUILD_CAPACITY_UNKNOWN"),
+                    }
                 }
                 thread::sleep(Duration::from_millis(100));
             }
@@ -197,6 +234,12 @@ impl Progress<'_> {
         }
         for reader in readers {
             let _ = reader.join();
+        }
+        self.monitor.sample();
+        ensure!(!self.monitor.oom, "BUILD_OUT_OF_MEMORY");
+        #[cfg(test)]
+        if result.is_err() {
+            eprintln!("Build command output: {}", self.logs.lock().unwrap());
         }
         result?;
         let value = output
@@ -222,17 +265,21 @@ fn git(
     config: &Path,
     args: &[&str],
 ) -> Result<String> {
-    let mut cmd = Command::new("/usr/bin/git");
-    cmd.env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", config)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_ALLOW_PROTOCOL", "https")
-        .env("GIT_LFS_SKIP_SMUDGE", "1")
-        .current_dir(directory)
-        .args(args);
-    progress.run(&mut cmd, 300)
+    let _ = (directory, config);
+    let mut command: Vec<String> = vec![
+        "exec".into(),
+        format!("ephor-fetch-{}", progress.job.id),
+        "/usr/bin/git".into(),
+    ];
+    command.extend(args.iter().map(|arg| (*arg).into()));
+    progress.docker(
+        &command,
+        &Path::new(STATE)
+            .join("builds")
+            .join(&progress.job.id)
+            .join("docker"),
+        300,
+    )
 }
 fn within(root: &Path, relative: &str) -> Result<PathBuf> {
     let path = root.join(relative).canonicalize()?;
@@ -280,18 +327,41 @@ fn cleanup(id: &str) {
         &["rm", "-f", &format!("buildx_buildkit_ephor-build-{id}0")],
         30,
     );
-    let _ = d(&["rm", "-f", &format!("ephor-plan-{id}")], 30);
+    let _ = d(&["rm", "-fv", &format!("ephor-plan-{id}")], 30);
+    let _ = d(&["rm", "-fv", &format!("ephor-fetch-{id}")], 30);
     let _ = fs::remove_dir_all(root);
+}
+fn start_fetch(
+    progress: &mut Progress<'_>,
+    source: &Path,
+    credential: &Path,
+    config: &Path,
+) -> Result<String> {
+    let b = progress.job;
+    // Reuse the pinned BuildKit image's Git binary in an unprivileged,
+    // memory-limited container; repository checkout no longer runs on the host.
+    let name = format!("ephor-fetch-{}", b.id);
+    progress.docker(&["pull".into(), BUILDKIT.into()], config, 180)?;
+    let body = json!({"Image":BUILDKIT,"Entrypoint":["/bin/sleep"],"Cmd":["infinity"],"WorkingDir":"/source",
+        "Env":["PATH=/usr/bin:/bin","GIT_CONFIG_NOSYSTEM=1","GIT_CONFIG_GLOBAL=/credential","GIT_TERMINAL_PROMPT=0","GIT_ALLOW_PROTOCOL=https","GIT_LFS_SKIP_SMUDGE=1"],
+        "HostConfig":{"ReadonlyRootfs":true,"CapDrop":["ALL"],"SecurityOpt":["no-new-privileges"],
+        "Memory":u64::from(b.build_memory_mb)*1024*1024,"MemorySwap":u64::from(b.build_memory_mb)*1024*1024,"NanoCpus":(b.build_cpus*1e9) as u64,"CpuShares":128,"PidsLimit":128,
+        "Tmpfs":{"/tmp":"rw,nosuid,noexec,size=64m"},"Binds":[format!("{}:/source:rw",source.display()),format!("{}:/credential:ro",credential.display())],
+        "LogConfig":{"Type":"local","Config":{"max-size":"1m","max-file":"2"}}}});
+    let response = docker_client()?
+        .post(format!("http://localhost/containers/create?name={name}"))
+        .json(&body)
+        .send()?;
+    ensure!(
+        response.status().is_success(),
+        "Fetch container creation failed"
+    );
+    progress.monitor.watch(name.clone());
+    progress.docker(&["start".into(), name.clone()], config, 30)?;
+    Ok(name)
 }
 fn execute(progress: &mut Progress<'_>) -> Result<String> {
     let b = progress.job;
-    let mut system = sysinfo::System::new();
-    system.refresh_memory();
-    ensure!(
-        system.available_memory() > u64::from(b.build_memory_mb) * 1024 * 1024 + 256 * 1024 * 1024
-            && storage::require_capacity(5 * 1024 * 1024 * 1024).is_ok(),
-        "INSUFFICIENT_CAPACITY"
-    );
     let builds = Path::new(STATE).join("builds");
     directory(&builds)?;
     let root = builds.join(&b.id);
@@ -317,6 +387,7 @@ fn execute(progress: &mut Progress<'_>) -> Result<String> {
         "[http \"https://github.com/\"]\nextraHeader = AUTHORIZATION: basic {}\n[core]\nhooksPath = /dev/null\n[credential]\nhelper =\n[protocol \"file\"]\nallow = never",
         base64(format!("x-access-token:{}", b.token).as_bytes())
     )?;
+    let name = start_fetch(progress, &source, &credential, &config)?;
     git(progress, &source, &credential, &["init", "--template="])?;
     git(
         progress,
@@ -344,6 +415,8 @@ fn execute(progress: &mut Progress<'_>) -> Result<String> {
     )?;
     let head = git(progress, &source, &credential, &["rev-parse", "HEAD"])?;
     ensure!(head.trim() == b.sha, "Commit mismatch");
+    progress.monitor.sample();
+    progress.docker(&["rm".into(), "-fv".into(), name], &config, 30)?;
     fs::remove_file(credential)?;
     fs::remove_dir_all(source.join(".git"))?;
     source_permissions(&source)?;
@@ -395,7 +468,7 @@ fn build_image(
             command.push(format!("{k}={v}"));
         }
         let name = format!("ephor-plan-{}", b.id);
-        let body = json!({"Image":"docker.io/library/alpine:3.22","User":"65532:65532","Entrypoint":["/usr/local/bin/railpack"],"Cmd":command,"WorkingDir":"/tmp","Env":["HOME=/tmp","PATH=/usr/local/bin:/usr/bin:/bin"],"HostConfig":{"ReadonlyRootfs":true,"CapDrop":["ALL"],"SecurityOpt":["no-new-privileges"],"Memory":u64::from(b.build_memory_mb)*1024*1024,"MemorySwap":u64::from(b.build_memory_mb)*1024*1024,"NanoCpus":(b.build_cpus*1_000_000_000.0) as u64,"PidsLimit":128,"Tmpfs":{"/tmp":"rw,nosuid,exec,size=256m,mode=1777"},"Binds":[format!("{}:/source:ro",context.display()),format!("{}:/output:rw",out.display()),format!("{RAILPACK}:/usr/local/bin/railpack:ro")],"LogConfig":{"Type":"local","Config":{"max-size":"10m","max-file":"2"}}}});
+        let body = json!({"Image":"docker.io/library/alpine:3.22","User":"65532:65532","Entrypoint":["/usr/local/bin/railpack"],"Cmd":command,"WorkingDir":"/tmp","Env":["HOME=/tmp","PATH=/usr/local/bin:/usr/bin:/bin"],"HostConfig":{"ReadonlyRootfs":true,"CapDrop":["ALL"],"SecurityOpt":["no-new-privileges"],"Memory":u64::from(b.build_memory_mb)*1024*1024,"MemorySwap":u64::from(b.build_memory_mb)*1024*1024,"NanoCpus":(b.build_cpus*1_000_000_000.0) as u64,"CpuShares":128,"PidsLimit":128,"Tmpfs":{"/tmp":"rw,nosuid,exec,size=256m,mode=1777"},"Binds":[format!("{}:/source:ro",context.display()),format!("{}:/output:rw",out.display()),format!("{RAILPACK}:/usr/local/bin/railpack:ro")],"LogConfig":{"Type":"local","Config":{"max-size":"10m","max-file":"2"}}}});
         progress.docker(
             &["pull".into(), "docker.io/library/alpine:3.22".into()],
             config,
@@ -406,6 +479,7 @@ fn build_image(
             .json(&body)
             .send()?;
         ensure!(response.status().is_success(), "Planner creation failed");
+        progress.monitor.watch(name.clone());
         progress.docker(&["start".into(), name.clone()], config, 30)?;
         progress.docker(&["wait".into(), name.clone()], config, 300)?;
         if let Ok(text) = logs(&name) {
@@ -419,6 +493,8 @@ fn build_image(
             inspect(&name)?["State"]["ExitCode"] == 0,
             "Application detection failed; check build logs"
         );
+        progress.monitor.sample();
+        progress.docker(&["rm".into(), "-fv".into(), name], config, 30)?;
         let plan = out.join("plan.json");
         let meta = fs::symlink_metadata(&plan)?;
         ensure!(
@@ -442,7 +518,7 @@ fn build_image(
     progress.send()?;
     let memory = format!("{}m", b.build_memory_mb);
     let quota = (b.build_cpus * 100000.0).round().to_string();
-    progress.docker(&["buildx".into(),"create".into(),"--name".into(),format!("ephor-build-{}",b.id),"--driver=docker-container".into(),format!("--driver-opt=image={BUILDKIT},memory={memory},memory-swap={memory},cpu-period=100000,cpu-quota={quota}"),"--buildkitd-flags=--oci-worker-net=bridge --oci-worker-gc-keepstorage=1024".into()],config,120)?;
+    progress.docker(&["buildx".into(),"create".into(),"--name".into(),format!("ephor-build-{}",b.id),"--driver=docker-container".into(),format!("--driver-opt=image={BUILDKIT},memory={memory},memory-swap={memory},cpu-period=100000,cpu-quota={quota},cpu-shares=128"),"--buildkitd-flags=--oci-worker-net=bridge --oci-worker-gc-keepstorage=1024".into()],config,120)?;
     for (k, v) in &b.variables {
         let path = root.join(format!("secret-{k}"));
         let mut f = OpenOptions::new()
@@ -463,6 +539,9 @@ fn build_image(
         },
         context.display().to_string(),
     ]);
+    progress
+        .monitor
+        .watch(format!("buildx_buildkit_ephor-build-{}0", b.id));
     progress.docker(&arguments, config, 1200)?;
     progress.phase = "publishing";
     progress.send()?;
@@ -513,14 +592,44 @@ pub(super) fn poll(client: &Client, settings: &Settings) -> Result<()> {
     if response["job"].is_null() {
         return Ok(());
     }
-    let job: Build = serde_json::from_value(response["job"].clone())?;
+    let mut job: Build = serde_json::from_value(response["job"].clone())?;
     validate_build(&job)?;
+    let resources = build_resources::admission(job.required_memory_mb);
+    if let Some(reason) = &resources.reason {
+        let receipt = Pending {
+            id: job.id.clone(),
+            digest: None,
+            error: Some(
+                if reason == "unknown" {
+                    "BUILD_CAPACITY_UNKNOWN"
+                } else {
+                    "BUILD_CAPACITY_WAIT"
+                }
+                .into(),
+            ),
+            attempt: job.attempt,
+            resources: Some(resources),
+        };
+        write(&pending, &receipt)?;
+        post(
+            client,
+            settings,
+            "build-report",
+            serde_json::to_value(&receipt)?,
+        )?;
+        fs::remove_file(pending)?;
+        return Ok(());
+    }
+    job.build_memory_mb = resources.memory_mb as u32;
+    job.build_cpus = resources.cpus;
     write(
         &pending,
         &Pending {
             id: job.id.clone(),
             digest: None,
             error: None,
+            attempt: job.attempt,
+            resources: Some(resources.clone()),
         },
     )?;
     let mut progress = Progress {
@@ -530,6 +639,7 @@ pub(super) fn poll(client: &Client, settings: &Settings) -> Result<()> {
         phase: "fetching",
         logs: Arc::new(Mutex::new(String::new())),
         last: Instant::now(),
+        monitor: build_resources::Monitor::new(resources),
     };
     let result = execute(&mut progress);
     let _ = progress.send();
@@ -538,10 +648,16 @@ pub(super) fn poll(client: &Client, settings: &Settings) -> Result<()> {
             id: job.id.clone(),
             digest: Some(digest),
             error: None,
+            attempt: job.attempt,
+            resources: Some(progress.monitor.resources.clone()),
         },
         Err(e) => {
-            let message = e.to_string();
+            let message = format!("{e:#}");
             let code = [
+                "BUILD_OUT_OF_MEMORY",
+                "BUILD_CAPACITY_WAIT",
+                "BUILD_CAPACITY_UNKNOWN",
+                "BUILD_DISK_EXHAUSTED",
                 "FETCH_FAILED",
                 "INSUFFICIENT_CAPACITY",
                 "BUILD_TOOLS_REQUIRED",
@@ -554,6 +670,8 @@ pub(super) fn poll(client: &Client, settings: &Settings) -> Result<()> {
                 id: job.id.clone(),
                 digest: None,
                 error: Some(code.into()),
+                attempt: job.attempt,
+                resources: Some(progress.monitor.resources.clone()),
             }
         }
     };
@@ -657,6 +775,8 @@ mod tests {
                     "dockerfile".into()
                 },
                 build_memory_mb: 1024,
+                required_memory_mb: 512,
+                attempt: 1,
                 build_cpus: 1.0,
                 image: format!("ephor.local/{}:{id}", "e".repeat(36)),
                 registry: None,
@@ -695,12 +815,55 @@ mod tests {
                 phase: "building",
                 logs: Arc::new(Mutex::new(String::new())),
                 last: Instant::now(),
+                monitor: build_resources::Monitor::default(),
             };
+            let credential = root.join("gitconfig");
+            fs::write(&credential, "[core]\nhooksPath = /dev/null\n")?;
+            let fetch = start_fetch(&mut progress, &source, &credential, &config)?;
+            assert_eq!(
+                inspect(&fetch)?["HostConfig"]["Memory"],
+                1024_u64 * 1024 * 1024
+            );
+            assert_eq!(inspect(&fetch)?["HostConfig"]["CpuShares"], 128);
+            git(
+                &mut progress,
+                &source,
+                &credential,
+                &["init", "--template="],
+            )?;
+            git(&mut progress, &source, &credential, &["add", "."])?;
+            git(
+                &mut progress,
+                &source,
+                &credential,
+                &[
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.com",
+                    "commit",
+                    "-m",
+                    "fixture",
+                ],
+            )?;
+            assert_eq!(
+                git(&mut progress, &source, &credential, &["rev-parse", "HEAD"])?
+                    .trim()
+                    .len(),
+                40
+            );
+            progress.monitor.sample();
+            progress.docker(&["rm".into(), "-fv".into(), fetch], &config, 30)?;
+            fs::remove_dir_all(source.join(".git"))?;
             let result = build_image(&mut progress, &root, &source, &config);
             if result.is_err() {
                 eprintln!("Build log: {}", progress.logs.lock().unwrap());
             }
             let digest = result?;
+            assert!(
+                progress.monitor.resources.peak_memory_mb > 0,
+                "Build peak must be measured"
+            );
             let deploy = Job {
                 backup_id: None,
                 id: job.id.clone(),

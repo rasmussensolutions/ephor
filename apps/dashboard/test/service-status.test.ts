@@ -118,3 +118,48 @@ test("pending deletion takes priority over stale runtime and deployment reports"
   service.deletionPending = true;
   assert.equal(serviceStatus(service, data), "Deleting");
 });
+
+test("a running old deployment exposes a failed update without claiming an outage", async () => {
+  const { releaseNotice, serviceNeedsAttention } = await import(
+    "../src/lib/services"
+  );
+  const { service, data } = fixture("succeeded", 90000, 1000);
+  service.runtimeAt = Date.now();
+  if (service.runtime) {
+    service.runtime.status = "running";
+    delete service.runtime.catalog;
+  }
+  service.release = {
+    currentCommit: "aaaaaaaa",
+    latest: {
+      id: "failed-build",
+      kind: "build",
+      status: "failed",
+      phase: "fetching",
+      error: "BUILD_CAPACITY_TIMEOUT",
+      commit: "bbbbbbbb",
+      createdAt: Date.now(),
+      resources: null,
+      retryAt: 0,
+    },
+  };
+  data.builds = [];
+  data.deployments = [];
+  assert.equal(serviceStatus(service, data), "Running");
+  assert.equal(serviceNeedsAttention("Running", service), true);
+  assert.deepEqual(releaseNotice(service), {
+    id: "failed-build",
+    label: "Latest failed",
+    failed: true,
+    detail: "Serving aaaaaaaa · Update bbbbbbbb · latest failed",
+  });
+  assert.ok(service.release.latest);
+  service.release.latest.status = "queued";
+  service.release.latest.phase = "waiting";
+  assert.equal(serviceStatus(service, data), "Running");
+  assert.equal(releaseNotice(service)?.label, "Waiting for resources");
+  service.release.latest.status = "succeeded";
+  service.release.latest.phase = "";
+  assert.equal(releaseNotice(service), null);
+  assert.equal(serviceNeedsAttention("Running", service), false);
+});

@@ -125,9 +125,10 @@ export function homeOverview(
       (!latestDeployment ||
         latestBuild.created_at >= latestDeployment.created_at);
     const deploymentFailed = latestDeployment?.status === "failed";
-    const failed =
-      !deploying.has(service.id) && (buildFailed || deploymentFailed);
-    if (serviceNeedsAttention(status) || failed)
+    const failed = service.release
+      ? service.release.latest?.status === "failed"
+      : !deploying.has(service.id) && (buildFailed || deploymentFailed);
+    if (serviceNeedsAttention(status, service) || failed)
       attention.push({
         id: `service:${service.id}`,
         name: service.name,

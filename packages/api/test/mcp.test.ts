@@ -1499,7 +1499,7 @@ test("MCP build edits preserve repository settings and reject unsafe paths", asy
   const proposal = (await f.operations.call(f.issued.id, "configure_service", {
     serviceId: created.id,
     requestKey: "build-memory-001",
-    buildSettings: { buildMemoryMb: 4096 },
+    buildSettings: { buildType: "railpack" },
   })) as { operationId: string };
   const decision = await f.browser.request("/mcp/decide", {
     id: proposal.operationId,
@@ -1508,11 +1508,12 @@ test("MCP build edits preserve repository settings and reject unsafe paths", asy
   expect(decision.status).toBe(200);
   const row = await services.get(created.id);
   const source = JSON.parse(row.source);
-  expect(source.buildMemoryMb).toBe(4096);
+  expect(source.buildResources).toBe("auto");
+  expect(source.buildMemoryMb).toBeUndefined();
   expect(source.context).toBe("apps/web");
   expect(source.dockerfile).toBe("Web.Dockerfile");
-  expect(source.buildType).toBe("dockerfile");
-  expect(source.buildCpus).toBe(1);
+  expect(source.buildType).toBe("railpack");
+  expect(source.buildCpus).toBeUndefined();
   expect(source.repositoryId).toBe("456");
   const bad = (await f.operations.call(f.issued.id, "configure_service", {
     serviceId: created.id,
@@ -1589,7 +1590,7 @@ test("MCP resizes catalog databases without permitting recipe or network changes
     { spec: { ...requested, port: 8080 } },
     { spec: { ...requested, volumes: [{ name: "data", mountPath: "/etc" }] } },
     { spec: requested, domains: { primary: "db.example.com" } },
-    { spec: requested, buildSettings: { buildMemoryMb: 4096 } },
+    { spec: requested, buildSettings: { buildType: "railpack" } },
     { spec: { ...requested, memoryMb: 64 } },
   ].entries()) {
     expect((await resize(`resize-reject-${index}`, patch)).status).toBe(

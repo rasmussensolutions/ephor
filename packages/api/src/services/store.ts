@@ -11,6 +11,7 @@ import { ServiceConnections, variableConnections } from "./connections";
 import { ServiceSecrets } from "./crypto";
 import { readDomains, reserveDomains } from "./domains";
 import { readMetrics, recordMetrics, type ServiceRuntime } from "./metrics";
+import { releaseSummaries } from "./release-summary";
 import {
   buildSettings,
   domainName,
@@ -231,7 +232,9 @@ export class Services {
       const architecture = JSON.parse(machine.telemetry ?? "{}").arch;
       if (!["x86_64", "aarch64"].includes(architecture))
         throw new AuthError("MACHINE_ARCHITECTURE_REQUIRED", 409);
-      source = { ...source, architecture };
+      source = { ...source, architecture, buildResources: "auto" };
+      delete source.buildMemoryMb;
+      delete source.buildCpus;
       config.image = source.installationId
         ? `ephor.local/${id}:pending`
         : `ghcr.io/${source.repository?.toLowerCase()}/ephor-${id}:latest`;
@@ -309,6 +312,8 @@ export class Services {
         throw new AuthError("NOT_A_REPOSITORY_SERVICE");
       delete source.buildMachineId;
       Object.assign(source, buildSettings(object(b.buildSettings)));
+      delete source.buildMemoryMb;
+      delete source.buildCpus;
     }
     if (b.domains !== undefined)
       await reserveDomains(this.sql, row.id, b.domains);
@@ -328,7 +333,7 @@ export class Services {
     await new AuthStore(this.sql).audit("service.configured", row.id);
   }
   async list(id?: string, summary = false) {
-    const [rows, positions, deployments] = await Promise.all([
+    const [rows, positions, deployments, releases] = await Promise.all([
       this.sql.query<ServiceRow>(
         `SELECT * FROM ephor_service ${id ? "WHERE id=$1" : ""} ORDER BY created_at DESC LIMIT 1000`,
         id ? [id] : [],
@@ -347,6 +352,7 @@ export class Services {
         `SELECT d.id,d.spec,d.action FROM ephor_deployment d JOIN ephor_service s ON s.current_deployment=d.id ${id ? "WHERE s.id=$1" : ""}`,
         id ? [id] : [],
       ),
+      releaseSummaries(this.sql, this.secrets, id),
     ]);
     const layouts = new Map<
       string,
@@ -422,6 +428,7 @@ export class Services {
           runtimeAt: Number(row.runtime_at || 0),
           autoDeploy: row.auto_deploy === 1,
           currentDeployment: row.current_deployment,
+          release: releases.get(row.id),
         };
       }),
     );
@@ -589,7 +596,7 @@ export class Services {
       );
     const protocol = requiredProtocol(config);
     const [ready] = await this.sql.query(
-      "SELECT w.machine_id FROM ephor_service_worker w JOIN ephor_machine m ON m.id=w.machine_id WHERE w.machine_id=$1 AND m.state='active' AND w.last_seen > $2 AND w.version IN ('2','3','4','5','6','7','8') AND CAST(w.version AS INTEGER)>=$3 AND w.credential_hash IS NOT NULL",
+      "SELECT w.machine_id FROM ephor_service_worker w JOIN ephor_machine m ON m.id=w.machine_id WHERE w.machine_id=$1 AND m.state='active' AND w.last_seen > $2 AND w.version IN ('2','3','4','5','6','7','8','9') AND CAST(w.version AS INTEGER)>=$3 AND w.credential_hash IS NOT NULL",
       [row.machine_id, Date.now() - 120000, protocol],
     );
     if (!ready)
@@ -702,7 +709,8 @@ export class Services {
       version !== 5 &&
       version !== 6 &&
       version !== 7 &&
-      version !== 8
+      version !== 8 &&
+      version !== 9
     )
       throw new AuthError("INCOMPATIBLE_SERVICE_WORKER", 409);
     await this.sql.query(

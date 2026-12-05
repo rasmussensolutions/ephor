@@ -17,6 +17,7 @@ use std::{
 };
 mod backup;
 mod build;
+mod build_resources;
 mod catalog;
 mod metrics;
 #[cfg(test)]
@@ -27,7 +28,7 @@ const STATE: &str = "/var/lib/ephor-services";
 const SETTINGS: &str = "/etc/ephor/services.json";
 const PROXY: &str = "ephor-proxy";
 const DOCKER: &str = "/usr/bin/docker";
-const PROTOCOL: u8 = 8;
+const PROTOCOL: u8 = 9;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

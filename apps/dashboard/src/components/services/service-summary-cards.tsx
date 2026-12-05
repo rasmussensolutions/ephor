@@ -26,10 +26,19 @@ export function ServiceSummaryCards({
   onToggleProblems: () => void;
 }) {
   const running = rows.filter((row) => row.status === "Running").length;
-  const problems = rows.filter((row) => serviceNeedsAttention(row.status));
+  const problems = rows.filter((row) =>
+    serviceNeedsAttention(row.status, row.service),
+  );
   const problemCounts = new Map<string, number>();
-  for (const { status } of problems)
+  for (const row of problems) {
+    const status =
+      row.service.release?.latest?.status === "failed"
+        ? "Latest failed"
+        : row.service.release?.latest?.phase === "waiting"
+          ? "Waiting for resources"
+          : row.status;
     problemCounts.set(status, (problemCounts.get(status) ?? 0) + 1);
+  }
 
   let busiest: { service: Service; percent: number } | undefined;
   let memoryReports = 0;

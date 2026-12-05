@@ -72,6 +72,7 @@ export function MachineServiceCard({
       }
     >
       <ServiceCardSummary
+        service={service}
         status={serviceStatus(service, data)}
         machineName={machineName}
         project={project}

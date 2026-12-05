@@ -73,17 +73,21 @@ function ServicesPage() {
     status: serviceStatus(service, data),
     metrics: currentMetrics(service),
   }));
-  const matches = (status: string, group: string) =>
+  const matches = (
+    status: string,
+    group: string,
+    service: (typeof data.services)[number],
+  ) =>
     group === "All" ||
     (group === "Running"
       ? status === "Running"
       : group === "Stopped"
         ? ["Stopped", "Not deployed"].includes(status)
-        : serviceNeedsAttention(status));
+        : serviceNeedsAttention(status, service));
   const visible = rows
     .filter(
       (r) =>
-        matches(r.status, filter) &&
+        matches(r.status, filter, r.service) &&
         (machine === "all" || r.service.machineId === machine) &&
         `${r.service.name} ${r.service.domain ?? ""}`
           .toLowerCase()
@@ -147,7 +151,7 @@ function ServicesPage() {
             >
               {group}{" "}
               <span className="ml-1 tabular-nums text-muted-foreground">
-                {rows.filter((r) => matches(r.status, group)).length}
+                {rows.filter((r) => matches(r.status, group, r.service)).length}
               </span>
             </button>
           ))}

@@ -63,6 +63,7 @@ import { ComponentVariables } from "./component-variables";
 import { DeploymentInspector } from "./deployment-inspector";
 import { DisplayNameEditor } from "./display-name-editor";
 import { FirstDeployment } from "./first-deployment";
+import { ReleaseNotice } from "./release-notice";
 import { ServiceActions } from "./service-actions";
 import { ServiceConfigurationDialog } from "./service-configuration-dialog";
 import { ServiceStorageDetails } from "./service-storage-details";
@@ -73,6 +74,7 @@ export function ServiceDetails({
   onPendingChange,
   initialSection,
   initialNotice,
+  initialDeployment,
   onDeleted,
 }: {
   id: string;
@@ -80,6 +82,7 @@ export function ServiceDetails({
   drawer?: boolean;
   initialSection?: "Domains" | "Settings" | "Storage";
   initialNotice?: string;
+  initialDeployment?: string;
   onDeleted?: () => void;
   onPendingChange?: (pending: VariablePending) => void;
 }) {
@@ -111,14 +114,15 @@ export function ServiceDetails({
   const [tab, setTab] = useState(
       drawer && initialSection === "Domains"
         ? "Settings"
-        : (initialSection ?? (drawer ? "Deployments" : "Overview")),
+        : (initialSection ??
+            (drawer || initialDeployment ? "Deployments" : "Overview")),
     ),
     [open, setOpen] = useState(false),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [notice, setNotice] = useState(initialNotice ?? "");
   const [selectedDeployment, setSelectedDeployment] = useState<string | null>(
-    null,
+    initialDeployment ?? null,
   );
   const [selectedComponent, setSelectedComponent] = useState<string | null>(
     null,
@@ -516,7 +520,18 @@ export function ServiceDetails({
               <span className="text-xs text-muted-foreground">
                 {machine?.name ?? "Unknown machine"}
               </span>
-              {tab !== "Deployments" && <ServiceStatus status={status} />}
+              {tab !== "Deployments" && (
+                <div className="flex flex-col items-start gap-1">
+                  <ServiceStatus status={status} />
+                  <ReleaseNotice
+                    service={service}
+                    onOpen={(id) => {
+                      setTab("Deployments");
+                      setSelectedDeployment(id);
+                    }}
+                  />
+                </div>
+              )}
               <DropdownMenu>
                 <DropdownMenuTrigger
                   render={
@@ -912,7 +927,10 @@ export function ServiceDetails({
                         onClick={() => setSelectedDeployment(b.id)}
                       >
                         <span className="text-sm capitalize">
-                          Build · {b.status}
+                          Build ·{" "}
+                          {b.phase === "waiting" && b.status === "queued"
+                            ? "Waiting for resources"
+                            : b.status}
                         </span>
                         <span className="mt-1 block text-xs text-muted-foreground">
                           {new Date(b.created_at).toLocaleString()}

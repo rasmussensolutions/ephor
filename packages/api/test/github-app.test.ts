@@ -149,7 +149,7 @@ async function setup() {
     ]);
     const token = await services.issueWorker(ticket.id);
     await services.enroll(token, randomToken());
-    await services.heartbeat(ticket.id, 2);
+    await services.heartbeat(ticket.id, 9);
     return ticket.id;
   }
   const machineId = await machine();
@@ -278,10 +278,11 @@ test("repository builds keep linked database secrets away from builders and requ
     revision: (await variables.list(f.serviceId)).revision,
     set: { DATABASE_URL: referenceValue(source.id, "DATABASE_URL") },
   });
+  await f.services.heartbeat(f.machineId, 2);
   await expect(f.builds.queue(f.serviceId)).rejects.toThrow(
-    "CONNECTION_WORKER_REQUIRED",
+    "BUILD_WORKER_REQUIRED",
   );
-  await f.services.heartbeat(f.machineId, 5);
+  await f.services.heartbeat(f.machineId, 9);
   const build = await f.builds.queue(f.serviceId);
   const builder = await f.builds.next(f.machineId);
   expect(JSON.stringify(builder)).not.toContain(
@@ -476,7 +477,7 @@ test("local builds snapshot secrets, expose only build variables, and deploy a v
 });
 test("build progress preserves the authoritative deployment protocol", async () => {
   const f = await setup();
-  await f.services.heartbeat(f.machineId, 8);
+  await f.services.heartbeat(f.machineId, 9);
   const build = await f.builds.queue(f.serviceId);
   if (!build) throw new Error("missing build");
   await f.builds.next(f.machineId);
@@ -491,7 +492,7 @@ test("build progress preserves the authoritative deployment protocol", async () 
     "SELECT version,last_seen FROM ephor_service_worker WHERE machine_id=$1",
     [f.machineId],
   );
-  expect(worker?.version).toBe("8");
+  expect(worker?.version).toBe("9");
   expect(Number(worker?.last_seen)).toBeGreaterThan(1);
   // Real capability changes must still take effect, including downgrades.
   await f.services.next(f.machineId, 5);
@@ -635,7 +636,8 @@ test("build settings remain editable and changing repository identity invalidate
   expect(source.context).toBe("apps/web");
   const build = await f.builds.queue(f.serviceId);
   const job = await f.builds.next(f.machineId);
-  expect(job?.buildMemoryMb).toBe(2048);
+  expect(job?.buildResources).toBe("auto");
+  expect(job?.buildMemoryMb).toBeUndefined();
   await f.sql.query("UPDATE ephor_service SET source=$1 WHERE id=$2", [
     JSON.stringify({ ...source, branch: "release" }),
     f.serviceId,
@@ -756,4 +758,186 @@ test("directory browsing rejects oversized listings and does not follow redirect
     }) as typeof fetch);
     await expect(client.directory("99", "123", "main")).rejects.toThrow();
   }
+});
+
+const capacity = (overrides = {}) => ({
+  memoryMb: 2048,
+  cpus: 2,
+  peakMemoryMb: 0,
+  requiredMemoryMb: 3072,
+  availableMemoryMb: 2800,
+  reserveMemoryMb: 752,
+  reason: "memory",
+  diskRequiredBytes: 0,
+  diskAvailableBytes: 0,
+  observedAt: Date.now(),
+  ...overrides,
+});
+
+test("capacity waits release the worker, respect backoff and reject stale receipts", async () => {
+  const f = await setup();
+  const first = await f.builds.queue(f.serviceId);
+  const job = await f.builds.next(f.machineId);
+  expect(job?.buildResources).toBe("auto");
+  expect(await f.builds.next(f.machineId, 8)).toBeNull();
+  const receipt = {
+    id: first?.id,
+    attempt: job?.attempt,
+    error: "BUILD_CAPACITY_WAIT",
+    resources: capacity(),
+  };
+  await f.builds.report(f.machineId, receipt);
+  await f.builds.report(f.machineId, receipt);
+  expect((await f.builds.list())[0]).toMatchObject({
+    status: "queued",
+    phase: "waiting",
+    attempts: 1,
+  });
+  expect(await f.builds.next(f.machineId)).toBeNull();
+  const second = await f.builds.queue(f.serviceId);
+  expect((await f.builds.next(f.machineId))?.id).toBe(second?.id);
+  await f.builds.cancel(second?.id);
+  await f.sql.query("UPDATE ephor_build SET retry_at=0 WHERE id=$1", [
+    first?.id,
+  ]);
+  const retried = await f.builds.next(f.machineId);
+  expect(retried?.attempt).toBe(2);
+  expect(retried?.requiredMemoryMb).toBe(3072);
+  await f.builds.report(f.machineId, receipt);
+  expect(
+    await f.builds.progress(f.machineId, {
+      id: first?.id,
+      attempt: 1,
+      logs: "stale",
+    }),
+  ).toEqual({ active: false });
+  expect((await f.builds.list()).find((b) => b.id === first?.id)?.status).toBe(
+    "running",
+  );
+  await f.builds.cancel(first?.id);
+  await f.builds.report(f.machineId, { ...receipt, attempt: 2 });
+  expect((await f.builds.list()).find((b) => b.id === first?.id)?.status).toBe(
+    "cancelled",
+  );
+});
+
+test("capacity waits expire with diagnostics and outdated automatic commits are superseded", async () => {
+  const f = await setup();
+  const first = await f.builds.queue(f.serviceId);
+  const job = await f.builds.next(f.machineId);
+  await f.builds.report(f.machineId, {
+    id: first?.id,
+    attempt: job?.attempt,
+    error: "BUILD_CAPACITY_WAIT",
+    resources: capacity(),
+  });
+  await f.sql.query(
+    "UPDATE ephor_build SET retry_at=0,wait_started_at=$1 WHERE id=$2",
+    [Date.now() - 16 * 60_000, first?.id],
+  );
+  expect(await f.builds.next(f.machineId)).toBeNull();
+  expect((await f.builds.list())[0]).toMatchObject({
+    status: "failed",
+    error: "BUILD_CAPACITY_TIMEOUT",
+    resources: { reason: "memory" },
+  });
+  const auto = await f.builds.queue(f.serviceId, true, "waiting-old-head", sha);
+  const automatic = await f.builds.next(f.machineId);
+  await f.builds.report(f.machineId, {
+    id: auto?.id,
+    attempt: automatic?.attempt,
+    error: "BUILD_CAPACITY_WAIT",
+    resources: capacity(),
+  });
+  f.setHead(newer);
+  await f.sql.query("UPDATE ephor_build SET retry_at=0 WHERE id=$1", [
+    auto?.id,
+  ]);
+  expect(await f.builds.next(f.machineId)).toBeNull();
+  expect((await f.builds.list())[0]?.status).toBe("superseded");
+});
+
+test("OOM retries require a larger budget and are bounded; successful peaks inform later builds", async () => {
+  const f = await setup();
+  const build = await f.builds.queue(f.serviceId);
+  let job = await f.builds.next(f.machineId);
+  const oom = {
+    id: build?.id,
+    error: "BUILD_OUT_OF_MEMORY",
+    resources: capacity({ reason: null, memoryMb: 2048, peakMemoryMb: 2048 }),
+  };
+  await f.builds.report(f.machineId, { ...oom, attempt: job?.attempt });
+  await f.sql.query("UPDATE ephor_build SET retry_at=0 WHERE id=$1", [
+    build?.id,
+  ]);
+  job = await f.builds.next(f.machineId);
+  expect(job?.requiredMemoryMb).toBe(2560);
+  await f.builds.report(f.machineId, {
+    ...oom,
+    attempt: job?.attempt,
+    resources: capacity({ reason: null, memoryMb: 2560, peakMemoryMb: 2560 }),
+  });
+  expect((await f.builds.list())[0]).toMatchObject({
+    status: "failed",
+    error: "BUILD_OUT_OF_MEMORY",
+  });
+  const success = await f.builds.queue(f.serviceId);
+  job = await f.builds.next(f.machineId);
+  await f.builds.report(f.machineId, {
+    id: success?.id,
+    attempt: job?.attempt,
+    digest: `ephor.local/${f.serviceId}@sha256:${"c".repeat(64)}`,
+    resources: capacity({ reason: null, peakMemoryMb: 1200 }),
+  });
+  await f.builds.queue(f.serviceId);
+  expect((await f.builds.next(f.machineId))?.requiredMemoryMb).toBe(1500);
+});
+
+test("release summaries retain failed updates beyond global history and clear after rollback", async () => {
+  const f = await setup();
+  const build = await f.builds.queue(f.serviceId);
+  await f.builds.next(f.machineId);
+  await f.builds.report(f.machineId, { id: build?.id, error: "BUILD_FAILED" });
+  const before = (await f.services.list(f.serviceId))[0]?.release;
+  expect(before?.latest).toMatchObject({
+    id: build?.id,
+    status: "failed",
+    commit: sha,
+  });
+  // More than the global feed limit of unrelated records cannot hide this service.
+  const other = await f.services.create(
+    {
+      machineId: f.machineId,
+      name: "other",
+      spec: { image: "docker.io/library/nginx:latest" },
+    },
+    { type: "image" },
+  );
+  for (let i = 0; i < 205; i++)
+    await f.sql.query(
+      "INSERT INTO ephor_build (id,service_id,machine_id,source,config,domains,status,created_at,updated_at,source_ref) SELECT $1,$2,machine_id,source,config,domains,'superseded',$3,$3,source_ref FROM ephor_build WHERE id=$4",
+      [crypto.randomUUID(), other.id, Date.now() + i + 1, build?.id],
+    );
+  expect((await f.builds.list()).some((b) => b.id === build?.id)).toBe(false);
+  expect((await f.services.list(f.serviceId))[0]?.release).toEqual(before);
+  const rollback = crypto.randomUUID();
+  await f.sql.query(
+    "INSERT INTO ephor_deployment (id,service_id,machine_id,action,spec,status,created_at,updated_at,source_ref) SELECT $1,service_id,machine_id,'rollback',config,'succeeded',$2,$2,$3 FROM ephor_build WHERE id=$4",
+    [rollback, Date.now() + 1000, newer, build?.id],
+  );
+  // Re-encrypt the synthetic rollback snapshot for its actual identity.
+  const row = await f.services.get(f.serviceId);
+  const spec = await f.services.secrets.open(row.id, row.config);
+  await f.sql.query("UPDATE ephor_deployment SET spec=$1 WHERE id=$2", [
+    await f.services.secrets.seal(rollback, spec),
+    rollback,
+  ]);
+  await f.sql.query(
+    "UPDATE ephor_service SET current_deployment=$1 WHERE id=$2",
+    [rollback, f.serviceId],
+  );
+  expect((await f.services.list(f.serviceId))[0]?.release).toMatchObject({
+    currentCommit: newer,
+    latest: { id: rollback, status: "succeeded", kind: "deployment" },
+  });
 });

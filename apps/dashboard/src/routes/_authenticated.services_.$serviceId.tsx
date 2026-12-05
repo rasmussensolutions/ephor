@@ -8,7 +8,9 @@ export const Route = createFileRoute("/_authenticated/services_/$serviceId")({
   head: () => ({ meta: [{ title: "Service — Ephor" }] }),
   validateSearch: (
     search: Record<string, unknown>,
-  ): { deploymentNotice?: string } => ({
+  ): { deploymentNotice?: string; deployment?: string } => ({
+    deployment:
+      typeof search.deployment === "string" ? search.deployment : undefined,
     deploymentNotice:
       typeof search.deploymentNotice === "string"
         ? search.deploymentNotice
@@ -25,13 +27,14 @@ export const Route = createFileRoute("/_authenticated/services_/$serviceId")({
 });
 function ServiceRoute() {
   const { serviceId } = Route.useParams();
-  const { deploymentNotice } = Route.useSearch();
+  const { deploymentNotice, deployment } = Route.useSearch();
   return (
     <ServiceDetails
       key={serviceId}
       id={serviceId}
       initial={Route.useLoaderData()}
       initialNotice={deploymentNotice}
+      initialDeployment={deployment}
     />
   );
 }

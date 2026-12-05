@@ -232,7 +232,15 @@ const messages: Record<string, string> = {
   BUILD_TIMED_OUT:
     "The build timed out. Check its logs and build resources before retrying.",
   BUILD_TOOLS_REQUIRED:
-    "Run the deployment worker setup/upgrade command on the build machine to install the required tools.",
+    "Update the deployment worker on the build machine to install the required tools.",
+  BUILD_CAPACITY_TIMEOUT:
+    "Build resources stayed busy for 15 minutes. Free capacity or use a larger build machine, then retry.",
+  BUILD_OUT_OF_MEMORY:
+    "The build exceeded its automatic memory allowance. More build memory is needed; free capacity or use a larger build machine.",
+  BUILD_CAPACITY_UNKNOWN:
+    "The worker could not read machine capacity. Check Docker and the deployment worker before retrying.",
+  BUILD_DISK_EXHAUSTED:
+    "The build was stopped to preserve disk headroom. Free disk space before retrying.",
   INSUFFICIENT_CAPACITY:
     "Not enough free memory or disk space on this machine. Free resources or choose a larger machine, leaving headroom above the app or build budget.",
   FETCH_FAILED:

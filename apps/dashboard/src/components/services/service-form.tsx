@@ -195,8 +195,6 @@ export function ServiceForm({
     buildType: service?.source.buildType ?? "auto",
     context: service?.source.context ?? ".",
     dockerfile: service?.source.dockerfile ?? "Dockerfile",
-    buildMemoryMb: service?.source.buildMemoryMb ?? 512,
-    buildCpus: service?.source.buildCpus ?? 1,
     buildMachineId: service?.source.buildMachineId ?? "",
     registryUser: service?.spec.registry?.username ?? "",
     registryPassword: "",
@@ -289,8 +287,6 @@ export function ServiceForm({
                   buildType: draft.buildType,
                   context: draft.context,
                   dockerfile: draft.dockerfile,
-                  buildMemoryMb: draft.buildMemoryMb,
-                  buildCpus: draft.buildCpus,
                   buildMachineId: draft.buildMachineId || undefined,
                 }
               : undefined,
@@ -301,8 +297,6 @@ export function ServiceForm({
                   buildType: draft.buildType,
                   context: draft.context,
                   dockerfile: draft.dockerfile,
-                  buildMemoryMb: draft.buildMemoryMb,
-                  buildCpus: draft.buildCpus,
                   buildMachineId: draft.buildMachineId || undefined,
                 }
               : undefined,
@@ -337,8 +331,6 @@ export function ServiceForm({
                   buildType: draft.buildType,
                   context: draft.context,
                   dockerfile: draft.dockerfile,
-                  buildMemoryMb: draft.buildMemoryMb,
-                  buildCpus: draft.buildCpus,
                   buildMachineId: draft.buildMachineId || undefined,
                 }
               : { type: "image" },
@@ -747,26 +739,11 @@ export function ServiceForm({
                   )}
                 </label>
 
-                <ResourceLimit
-                  label="Build CPU"
-                  unit="vCPU"
-                  min={0.25}
-                  max={16}
-                  step={0.25}
-                  value={draft.buildCpus}
-                  onChange={(value) => update("buildCpus", value)}
-                />
-                <ResourceLimit
-                  label="Build memory"
-                  unit="GB"
-                  min={0.5}
-                  max={32}
-                  step={0.5}
-                  value={draft.buildMemoryMb / 1024}
-                  onChange={(value) =>
-                    update("buildMemoryMb", Math.round(value * 1024))
-                  }
-                />
+                <p className="text-xs text-muted-foreground">
+                  Build resources are automatic. Ephor uses available capacity,
+                  reserves headroom for running services, and waits when
+                  resources are busy.
+                </p>
                 <label
                   className="grid gap-1.5 text-sm"
                   htmlFor={`${formId}-build-vars`}
@@ -931,10 +908,7 @@ export function ServiceForm({
                         : draft.context}
                     </dd>
                     <dt className="text-muted-foreground">Build</dt>
-                    <dd>
-                      {draft.buildType} · {draft.buildMemoryMb / 1024} GB ·{" "}
-                      {draft.buildCpus} CPU
-                    </dd>
+                    <dd>{draft.buildType} · Automatic resources</dd>
                   </>
                 )}
               </dl>

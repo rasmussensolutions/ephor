@@ -91,7 +91,8 @@ export function servicePublicRoutes(
           body.protocol !== 5 &&
           body.protocol !== 6 &&
           body.protocol !== 7 &&
-          body.protocol !== 8
+          body.protocol !== 8 &&
+          body.protocol !== 9
         )
           throw new AuthError("BUILD_WORKER_REQUIRED", 409);
         // Build polling proves liveness, not deployment capabilities. Some upgraded
@@ -100,7 +101,7 @@ export function servicePublicRoutes(
           "UPDATE ephor_service_worker SET last_seen=$1 WHERE machine_id=$2",
           [Date.now(), id],
         );
-        return c.json({ job: await builds.next(id) });
+        return c.json({ job: await builds.next(id, Number(body.protocol)) });
       }
       if (action === "build-progress")
         return c.json(await builds.progress(id, body));
@@ -113,21 +114,23 @@ export function servicePublicRoutes(
       else
         await services.heartbeat(
           id,
-          body.protocol === 8
-            ? 8
-            : body.protocol === 7
-              ? 7
-              : body.protocol === 6
-                ? 6
-                : body.protocol === 5
-                  ? 5
-                  : body.protocol === 4
-                    ? 4
-                    : body.protocol === 3
-                      ? 3
-                      : body.protocol === 2
-                        ? 2
-                        : 1,
+          body.protocol === 9
+            ? 9
+            : body.protocol === 8
+              ? 8
+              : body.protocol === 7
+                ? 7
+                : body.protocol === 6
+                  ? 6
+                  : body.protocol === 5
+                    ? 5
+                    : body.protocol === 4
+                      ? 4
+                      : body.protocol === 3
+                        ? 3
+                        : body.protocol === 2
+                          ? 2
+                          : 1,
         );
       return c.json({ ok: true });
     });

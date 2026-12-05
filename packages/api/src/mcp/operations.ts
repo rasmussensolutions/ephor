@@ -126,8 +126,6 @@ export const schemas = {
       domains: domains.optional(),
       buildSettings: z
         .object({
-          buildMemoryMb: z.number().int().min(512).max(32768).optional(),
-          buildCpus: z.number().min(0.25).max(16).optional(),
           buildType: z.enum(["auto", "dockerfile", "railpack"]).optional(),
           dockerfile: z.string().max(150).optional(),
           context: z.string().max(150).optional(),

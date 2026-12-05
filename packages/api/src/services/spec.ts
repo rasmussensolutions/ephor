@@ -33,6 +33,8 @@ export interface ServiceSource {
   installationId?: string;
   buildMachineId?: string;
   buildType?: "auto" | "dockerfile" | "railpack";
+  buildResources?: "auto";
+  /** Legacy snapshots only; ignored by automatic workers. */
   buildMemoryMb?: number;
   buildCpus?: number;
   repository?: string;
@@ -224,25 +226,16 @@ export function buildSettings(b: Record<string, unknown>) {
       path.split("/").some((p) => p === ".." || p === ".git")
     )
       throw new AuthError("INVALID_BUILD_PATH");
-  const buildType = b.buildType ?? "auto",
-    buildMemoryMb = Number(b.buildMemoryMb ?? 1024),
-    buildCpus = Number(b.buildCpus ?? 1);
-  if (
-    !["auto", "dockerfile", "railpack"].includes(String(buildType)) ||
-    !Number.isInteger(buildMemoryMb) ||
-    buildMemoryMb < 512 ||
-    buildMemoryMb > 32768 ||
-    !Number.isFinite(buildCpus) ||
-    buildCpus < 0.25 ||
-    buildCpus > 16
-  )
+  const buildType = b.buildType ?? "auto";
+  if (!["auto", "dockerfile", "railpack"].includes(String(buildType)))
     throw new AuthError("INVALID_BUILD_SETTINGS");
+  // Legacy CPU/memory settings are intentionally discarded. Protocol-9 workers
+  // select and enforce resources from live host capacity for every build.
   return {
     dockerfile,
     context,
     buildType: buildType as "auto" | "dockerfile" | "railpack",
-    buildMemoryMb,
-    buildCpus,
+    buildResources: "auto" as const,
     ...(b.buildMachineId
       ? { buildMachineId: serviceId(b.buildMachineId) }
       : {}),
@@ -269,4 +262,6 @@ export function serviceDomains(value: unknown): ServiceDomains {
   return { primary, aliases: names as string[], redirect: b.redirect === true };
 }
 
+export type { BuildResources } from "./build-resources";
 export type { MetricsHistory, ServiceMetrics, ServiceRuntime } from "./metrics";
+export type { ReleaseSummary } from "./release-summary";

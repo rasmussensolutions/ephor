@@ -27,6 +27,7 @@ import {
   serviceStatus,
   uptime,
 } from "@/lib/services";
+import { ReleaseNotice } from "./release-notice";
 import { ServiceActions } from "./service-actions";
 import { ServiceDrawer } from "./service-drawer";
 import { ServiceIcon } from "./service-icon";
@@ -239,7 +240,10 @@ export function ServicesTable({
                   </TableCell>
                 )}
                 <TableCell>
-                  <ServiceStatus status={status} />
+                  <div className="flex flex-col items-start gap-1">
+                    <ServiceStatus status={status} />
+                    {!component && <ReleaseNotice service={s} />}
+                  </div>
                 </TableCell>
                 <TableCell>
                   <Usage

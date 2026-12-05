@@ -12,7 +12,7 @@ pub(super) fn reserve(total: u64) -> u64 {
 
 // Check the actual Docker filesystem as well as Ephor's build workspace. They
 // need not share a mount. Failure to discover capacity must fail closed.
-pub(super) fn require_capacity(extra: u64) -> Result<()> {
+pub(super) fn capacity(extra: u64) -> Result<Option<(u64, u64)>> {
     let info = catalog::api(reqwest::Method::GET, "/info", Value::Null)?;
     let docker_root = info["DockerRootDir"]
         .as_str()
@@ -30,11 +30,15 @@ pub(super) fn require_capacity(extra: u64) -> Result<()> {
             .filter(|d| path.starts_with(d.mount_point()))
             .max_by_key(|d| d.mount_point().as_os_str().len())
             .context("INSUFFICIENT_CAPACITY")?;
-        ensure!(
-            disk.available_space() > reserve(disk.total_space()).saturating_add(extra),
-            "INSUFFICIENT_CAPACITY"
-        );
+        let required = reserve(disk.total_space()).saturating_add(extra);
+        if disk.available_space() <= required {
+            return Ok(Some((required, disk.available_space())));
+        }
     }
+    Ok(None)
+}
+pub(super) fn require_capacity(extra: u64) -> Result<()> {
+    ensure!(capacity(extra)?.is_none(), "INSUFFICIENT_CAPACITY");
     Ok(())
 }
 

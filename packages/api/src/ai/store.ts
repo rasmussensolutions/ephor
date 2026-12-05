@@ -21,6 +21,7 @@ interface Completion {
   choices?: { finish_reason?: string; message?: { content?: string } }[];
 }
 interface BuildRecord extends Record<string, unknown> {
+  resources: string | null;
   id: string;
   service_id: string;
   status: string;
@@ -245,7 +246,7 @@ export class AiIntegration {
       throw new AuthError("AI_NOT_CONNECTED", 409);
     const service = await this.services.get(id);
     const [build] = await this.sql.query<BuildRecord>(
-      "SELECT id,service_id,status,phase,error,source,config,logs FROM ephor_build WHERE id=$1 AND service_id=$2",
+      "SELECT id,service_id,status,phase,error,source,config,logs,resources FROM ephor_build WHERE id=$1 AND service_id=$2",
       [serviceId(attemptId), service.id],
     );
     if (build?.status !== "failed")
@@ -282,8 +283,9 @@ export class AiIntegration {
           context: source.context,
           dockerfile: source.dockerfile,
           architecture: source.architecture,
-          memoryMb: source.buildMemoryMb,
-          cpus: source.buildCpus,
+          resources: build.resources
+            ? JSON.parse(build.resources)
+            : { mode: "auto" },
           phase: build.phase,
           error: build.error,
         },

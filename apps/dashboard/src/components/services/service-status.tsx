@@ -11,6 +11,7 @@ export function ServiceStatus({
       ? "healthy"
       : [
             "Building",
+            "Waiting for resources",
             "Deploying",
             "Stopping",
             "Deleting",
